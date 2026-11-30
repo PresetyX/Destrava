@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Target,
   Workflow,
+  Wrench,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
@@ -123,7 +124,7 @@ const CAPABILITIES: Capability[] = [
     title: "Horários livres",
     summary: "Descubra quanto tempo você realmente tem.",
     details:
-      "O agente de visualização lê seus eventos, considera seus horários de sono e devolve os intervalos livres e os conflitos. É somente leitura: nada é alterado.",
+      "A ferramenta de visualização lê seus eventos, considera seus horários de sono e devolve os intervalos livres e os conflitos. É somente leitura: nada é alterado.",
     example: "Quais horários livres eu tenho amanhã?",
   },
   {
@@ -232,17 +233,26 @@ const LAYERS: Layer[] = [
     name: "Supervisor",
     role: "Quem interpreta",
     description:
-      "O Supervisor usa o modelo Gemma escolhido para separar planejamento de comando direto. Pedidos de planejamento viram chamadas aos agentes; comandos diretos são recusados e encaminhados ao painel manual.",
+      "O Supervisor usa o modelo Gemma escolhido para separar planejamento de comando direto. Pedidos de planejamento são entregues ao Planejador; comandos diretos são recusados e encaminhados ao painel manual.",
     tags: ["Gemma 2B local", "Gemma 4 na nuvem", "Só planejamento"],
   },
   {
-    id: "agents",
+    id: "planner",
     icon: Workflow,
-    name: "Agentes",
-    role: "Quem executa",
+    name: "Planejador",
+    role: "Quem monta o plano",
     description:
-      "Cada agente faz uma única coisa: visualizar, criar, editar, excluir ou planejar. Os agentes de agenda recebem JSON e devolvem JSON sem usar LLM, o que torna cada ação previsível e fácil de testar.",
-    tags: ["Visualizar", "Criar", "Editar", "Excluir", "Planejador"],
+      "O Planejador transforma a meta em etapas com dependências e story points, usando o contexto do RAG. Junto com o Supervisor, é um dos dois agentes do Destrava: os dois usam LLM para decidir o que fazer.",
+    tags: ["Etapas do projeto", "Story points", "Usa o RAG"],
+  },
+  {
+    id: "tools",
+    icon: Wrench,
+    name: "Ferramentas",
+    role: "Quem mexe na agenda",
+    description:
+      "Visualizar, criar, editar e excluir são ferramentas, não agentes. Elas recebem JSON e devolvem JSON sem usar LLM, o que torna cada ação previsível e fácil de testar. Quem decide chamá-las é o Supervisor.",
+    tags: ["Visualizar", "Criar", "Editar", "Excluir"],
   },
   {
     id: "rag",
@@ -374,7 +384,7 @@ function Architecture() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Automation: the three-step flow every calendar agent reports back
+// 3. Automation: the three-step flow every calendar tool reports back
 // ---------------------------------------------------------------------------
 
 type StepStatus = "ok" | "erro" | "pendente";
@@ -415,9 +425,9 @@ const SCENARIOS: Record<
     label: "Planejamento",
     request: "Monte um plano para meu TCC, tenho 10 horas livres esta semana",
     statuses: ["ok", "ok", "ok"],
-    responseTitle: "Resposta do agente (por bloco)",
+    responseTitle: "Resposta da ferramenta (por bloco)",
     responseNote:
-      "O Supervisor calcula os blocos e chama o agente de criação uma vez para cada um. Todo agente devolve o mesmo formato.",
+      "O Supervisor calcula os blocos e chama a ferramenta de criação uma vez para cada um. Toda ferramenta devolve o mesmo formato.",
     response: `{
   "status": "sucesso",
   "acao": "evento_criado",
@@ -437,7 +447,7 @@ const SCENARIOS: Record<
     statuses: ["pendente", "pendente", "pendente"],
     responseTitle: "Resposta do assistente",
     responseNote:
-      "Comandos operacionais simples não chegam aos agentes. O assistente explica a proposta do Destrava e aponta para o painel manual.",
+      "Comandos operacionais simples não chegam às ferramentas. O assistente explica a proposta do Destrava e aponta para o painel manual.",
     response:
       "O Destrava foi feito para te ajudar a combater a procrastinação e organizar planos complexos! Para compromissos simples, use o painel manual. Me diga qual meta ou projeto você quer destravar hoje!",
     isProse: true,
@@ -446,7 +456,7 @@ const SCENARIOS: Record<
     label: "Bloco inválido",
     request: "Um bloco do plano cairia em um horário que já passou",
     statuses: ["erro", "pendente", "pendente"],
-    responseTitle: "Resposta do agente",
+    responseTitle: "Resposta da ferramenta",
     responseNote:
       "Erros nunca viram exceção: voltam como JSON, a agenda permanece intacta e o Supervisor escolhe outro horário.",
     response: `{
@@ -578,8 +588,8 @@ export function Showcase() {
       <Section
         id="arquitetura"
         eyebrow="Arquitetura de IA"
-        title="Um supervisor, agentes especialistas e uma base de conhecimento"
-        lead="O modelo de linguagem planeja; os agentes executam. Selecione uma camada para entender o papel dela."
+        title="Dois agentes, ferramentas de agenda e uma base de conhecimento"
+        lead="Os agentes Supervisor e Planejador pensam; as ferramentas executam. Selecione uma camada para entender o papel dela."
       >
         <Architecture />
       </Section>
