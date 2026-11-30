@@ -58,7 +58,7 @@ def _numero_do_ambiente(nome: str, padrao: float) -> float:
 MODELO = _texto_do_ambiente("MODELO", "gemma4:e2b-it-q4_K_M")
 # Padrão: o servidor de IA compartilhado (PC com a GPU, IP da Tailscale).
 # Para usar um Ollama na própria máquina: OLLAMA_URL=http://localhost:11434.
-OLLAMA_URL = _texto_do_ambiente("OLLAMA_URL", "http://100.109.62.93:11434")
+OLLAMA_URL = _texto_do_ambiente("OLLAMA_URL", "http://localhost:11434")
 
 # Modelos do seletor do chat (frontend/src/lib/models.ts) -> tags do Ollama.
 # Os três ficam no servidor de IA (docker-compose.servidor-ia.yml baixa todos).

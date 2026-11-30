@@ -110,6 +110,7 @@ REGRAS PARA EDIÇÃO E EXCLUSÃO:
 - Se faltar o título, a data do evento original ou (para editar) o que deve mudar, retorne "esclarecer".
 - Para editar, retorne em alteracoes somente os campos que o estudante pediu para mudar.
 - Ao mudar o horário, informe inicio e fim juntos. Não use datas/horários atuais como se fossem os do evento original.
+- Se o pedido envolver editar mais de um evento com o mesmo título e horário de início, não proponha a edição: informe que o agente não é capaz de fazer isso e que a edição deve ser feita pelo painel.
 - Para excluir, não inclua alteracoes.
 - O Supervisor consultará a agenda e pedirá confirmação antes de editar ou excluir.
 

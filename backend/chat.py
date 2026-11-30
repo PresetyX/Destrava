@@ -199,6 +199,8 @@ def _linhas_da_resposta(resposta: dict) -> Iterator[str]:
 def conversa_terminou(resposta: dict) -> bool:
     """Operação de agenda concluída ou plano agendado/cancelado/impossível."""
     status, acao = resposta.get("status"), resposta.get("acao")
+    if resposta.get("encerrar_conversa") is True:
+        return True
     if acao in ("criar", "editar", "excluir"):
         return status in ("sucesso", "parcial", "cancelado")
     if acao == "planejar":

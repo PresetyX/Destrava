@@ -695,7 +695,7 @@ class AgenteSupervisor:
         except (KeyError, TypeError):
             return {"status": "erro", "acao": "criar", "mensagem": "O Google confirmou a criação, mas não devolveu os dados. Confira sua agenda antes de tentar novamente."}
 
-    def _localizar_evento(self, dados: dict) -> tuple[dict | None, dict | None]:
+    def _localizar_evento(self, dados: dict, acao: str) -> tuple[dict | None, dict | None]:
         """Localiza um evento pelo título e dia antes de propor uma alteração."""
         titulo = dados.get("titulo_evento")
         dia_texto = dados.get("data_evento")
@@ -766,6 +766,24 @@ class AgenteSupervisor:
             }, None
 
         if candidatos:
+            horarios_inicio = {
+                str(evento.get("inicio", ""))[11:16]
+                for evento in candidatos
+            }
+            if (
+                acao == "editar"
+                and len(horarios_inicio) == 1
+                and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", next(iter(horarios_inicio)))
+            ):
+                return None, {
+                    "status": "indisponivel",
+                    "acao": "editar",
+                    "encerrar_conversa": True,
+                    "mensagem": (
+                        "O agente não é capaz de editar mais de um evento com o mesmo título "
+                        "e horário de início. Faça essa edição pelo painel."
+                    ),
+                }
             opcoes = ", ".join(
                 f"{evento.get('titulo')} às {str(evento.get('inicio', ''))[11:16]}"
                 for evento in candidatos
@@ -814,7 +832,7 @@ class AgenteSupervisor:
             return {"status": "esclarecimento", "acao": "esclarecer",
                     "mensagem": "Informe os dados do evento e as alterações desejadas."}
 
-        evento, erro = self._localizar_evento(dados)
+        evento, erro = self._localizar_evento(dados, acao)
         if erro:
             return erro
         if not evento or not isinstance(evento.get("id"), str) or not evento["id"]:

@@ -96,6 +96,18 @@ def test_funcao_indisponivel_sugere_painel_manual():
     assert linhas[-1] == {"tipo": "sugerir_painel_manual"}
 
 
+def test_edicao_indisponivel_encerra_conversa_e_sugere_painel_manual():
+    linhas = _conversar(_cliente(SupervisorFalso({
+        "status": "indisponivel",
+        "acao": "editar",
+        "encerrar_conversa": True,
+        "mensagem": "Edite pelo painel.",
+    })), ("usuario", "edite os eventos"))
+
+    assert {"tipo": "sugerir_painel_manual"} in linhas
+    assert linhas[-1] == {"tipo": "fim_conversa"}
+
+
 def test_planejar_responde_como_o_planejador_e_pede_o_projeto():
     from destrava.agents.planejador import MENSAGEM_NAO_ENTENDI
 

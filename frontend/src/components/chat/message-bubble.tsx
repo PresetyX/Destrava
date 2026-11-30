@@ -47,7 +47,7 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
   const isThinking = isStreaming && message.content === "";
   const isError = message.status === "error";
   const actions = message.calendarActions ?? [];
-  const openCreateForm = useUiStore((state) => state.openCreateForm);
+  const openAgenda = useUiStore((state) => state.openAgenda);
 
   return (
     <motion.li
@@ -130,7 +130,7 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={openCreateForm}
+              onClick={openAgenda}
               aria-haspopup="dialog"
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-purple-500/30 bg-violet-600/10 px-3.5 text-sm font-medium text-violet-100 transition hover:border-violet-400/70 hover:bg-violet-600/25 hover:text-white"
             >

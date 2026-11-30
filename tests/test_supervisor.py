@@ -580,6 +580,50 @@ def test_eventos_ambiguos_pedem_horario_sem_escrever_na_agenda():
     excluidor.executar_json.assert_not_called()
 
 
+def test_edicao_de_eventos_com_mesmo_titulo_e_horario_inicio_encaminha_ao_painel():
+    evento = evento_teste()
+    eventos = [
+        {
+            "id": "evt-1",
+            "titulo": evento["titulo"],
+            "inicio": evento["inicio"],
+            "fim": evento["fim"],
+            "tipo": "evento",
+        },
+        {
+            "id": "evt-2",
+            "titulo": evento["titulo"],
+            "inicio": evento["inicio"],
+            "fim": evento["fim"],
+            "tipo": "evento",
+        },
+    ]
+    editor = MagicMock()
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos(eventos),
+        editor=editor,
+        consultar_llm=simular_llm(
+            "editar",
+            {
+                "titulo_evento": "Reunião",
+                "data_evento": evento["inicio"][:10],
+                "hora_evento": "10:00",
+                "alteracoes": {"titulo": "Reunião atualizada"},
+            },
+        ),
+    )
+
+    resposta = supervisor.executar("Edite as reuniões de amanhã às 10h")
+
+    assert resposta["status"] == "indisponivel"
+    assert resposta["acao"] == "editar"
+    assert resposta["encerrar_conversa"] is True
+    assert "agente não é capaz" in resposta["mensagem"].lower()
+    assert "painel" in resposta["mensagem"].lower()
+    assert supervisor.operacao_pendente is None
+    editor.executar_json.assert_not_called()
+
+
 def test_horario_do_evento_desambigua_a_exclusao():
     evento = evento_teste()
     inicio_segundo = datetime.fromisoformat(evento["inicio"]) + timedelta(hours=2)
