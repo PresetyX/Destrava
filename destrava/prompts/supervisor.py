@@ -177,6 +177,22 @@ Pedido: Preciso planejar meu trabalho de redes até sexta.
 Resposta:
 {{"acao": "planejar"}}
 
+Pedido: Preciso excluir a reunião de amanhã às 16h.
+Resposta:
+{{"acao": "excluir", "dados": {{"titulo_evento": "Reunião", "data_evento": "<amanhã>", "hora_evento": "16:00"}}}}
+
+Pedido: Apague o futebol de amanhã das 16h às 17h.
+Resposta:
+{{"acao": "excluir", "dados": {{"titulo_evento": "Futebol", "data_evento": "<amanhã>", "hora_evento": "16:00"}}}}
+
+Pedido: Mude o futebol de amanhã das 16h às 17h para as 17h às 18h.
+Resposta:
+{{"acao": "editar", "dados": {{"titulo_evento": "Futebol", "data_evento": "<amanhã>", "hora_evento": "16:00", "alteracoes": {{"inicio": "<amanhã>T17:00:00-03:00", "fim": "<amanhã>T18:00:00-03:00"}}}}}}
+
+Pedido: Altere minha natação de amanhã das 13h às 14h para as 15h às 16h.
+Resposta:
+{{"acao": "editar", "dados": {{"titulo_evento": "Natação", "data_evento": "<amanhã>", "hora_evento": "13:00", "alteracoes": {{"inicio": "<amanhã>T15:00:00-03:00", "fim": "<amanhã>T16:00:00-03:00"}}}}}}
+
 PEDIDO DO ESTUDANTE:
 {pedido}
 """
