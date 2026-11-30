@@ -771,17 +771,17 @@ class AgenteSupervisor:
                 for evento in candidatos
             }
             if (
-                acao == "editar"
+                acao in ("editar", "excluir")
                 and len(horarios_inicio) == 1
                 and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", next(iter(horarios_inicio)))
             ):
                 return None, {
                     "status": "indisponivel",
-                    "acao": "editar",
+                    "acao": acao,
                     "encerrar_conversa": True,
                     "mensagem": (
-                        "O agente não é capaz de editar mais de um evento com o mesmo título "
-                        "e horário de início. Faça essa edição pelo painel."
+                        f"O agente não é capaz de {acao} mais de um evento com o mesmo título "
+                        "e horário de início. Faça essa operação pelo painel."
                     ),
                 }
             opcoes = ", ".join(
