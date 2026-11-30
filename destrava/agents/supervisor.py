@@ -934,6 +934,9 @@ class AgenteSupervisor:
                     "mensagem": "Horários, durações e prazos não podem ser negativos. Envie um novo pedido completo."}
 
         # Pedido de projeto não depende da LLM (e pode citar "agenda" ou "marcar").
+        # O Supervisor não planeja: devolve status "indisponivel" com acao
+        # "planejar", e quem chamou encaminha o texto ao Planejador
+        # (backend/chat.py emite "pedir_projeto"; cli.py chama o fluxo de projeto).
         if pede_projeto(pedido):
             return self._indisponivel("planejar")
 
@@ -1048,7 +1051,9 @@ class AgenteSupervisor:
     @staticmethod
     def _indisponivel(acao: str) -> dict:
         mensagens = {
-            "planejar": "O Planejador ainda não foi integrado ao fluxo por texto do Supervisor.",
+            "planejar": ("Isso é um pedido de projeto: quem cuida dele é o Planejador, que divide "
+                         "o projeto em etapas e encaixa na sua agenda. Descreva o que o software "
+                         "faz, as funcionalidades e, se tiver, o prazo."),
             "fora_escopo": ("Não entendi. Você quer criar um evento, visualizar sua agenda "
                             "ou planejar um projeto? Pode me dizer que eu faço!"),
         }

@@ -144,7 +144,11 @@ class ErroInfo(BaseModel):
 
 
 class RespostaAgente(BaseModel):
-    """Resposta JSON padrão dos agentes de visualizar e criar."""
+    """Resposta JSON padrão das ferramentas da agenda: visualizar, criar, editar e excluir.
+
+    As quatro devolvem este mesmo envelope; só mudam ``acao``, ``dados`` e os
+    detalhes do ``fluxo``. O formato de cada uma está em docs/contrato.md.
+    """
 
     status: Literal["sucesso", "erro"]
     acao: str
