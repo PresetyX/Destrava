@@ -4,7 +4,7 @@
 
 ## Objetivo
 
-Consultar a agenda do usuário no Google Agenda e informar, para o período pedido, os **horários livres**.
+Consultar a agenda do usuário no Google Agenda e informar, para o período pedido, os **horários livres** e, quando pedido, os **eventos ocupados** e os **conflitos**.
 É um agente somente de leitura: não cria, edita nem exclui nada. **Não usa LLM**: recebe um JSON com o período e devolve um JSON.
 
 ## Contrato
@@ -14,13 +14,15 @@ Classe `AgenteVisualizar` em `destrava/tools/visualizar.py`.
 | Método | Entrada | Saída | Uso |
 |---|---|---|---|
 | `executar_json(entrada, incluir_ocupados=False, incluir_conflitos=False)` | dict ou string JSON com `inicio` e `fim` | dicionário com a resposta padrão (abaixo) | Supervisor e `cli.py` |
-| `executar(inicio, fim)` | período em `datetime` | dicionário com ocupados, livres, conflitos e totais | uso interno e `scripts/teste_visualizar.py` |
+| `executar(inicio, fim, duracao_minima=None)` | período em `datetime` e, opcionalmente, um `timedelta` | dicionário com ocupados, livres, conflitos e totais | uso interno e `scripts/teste_visualizar.py` |
 
 ### Entrada
 
 ```json
-{ "inicio": "2026-11-04T00:00:00-03:00", "fim": "2026-11-05T00:00:00-03:00" }
+{ "inicio": "2026-11-04T00:00:00-03:00", "fim": "2026-11-05T00:00:00-03:00", "duracao_minima_minutos": 60 }
 ```
+
+`duracao_minima_minutos` é opcional (inteiro ≥ 0): a menor lacuna devolvida como livre. Sem ele, vale `config.DURACAO_MINIMA_LIVRE` (30 min).
 
 Validada por `PedidoVisualizacao` (`destrava/core/models.py`):
 
@@ -77,7 +79,7 @@ Validada por `PedidoVisualizacao` (`destrava/core/models.py`):
 | `status` | `sucesso` ou `erro` |
 | `acao` | `agenda_visualizada` ou `agenda_nao_visualizada` |
 | `periodo` | período consultado, no fuso do projeto, com `duracao_minutos`. Fica `null` se o pedido for inválido |
-| `dados` | `livres` e `total_minutos_livres`. Fica `null` em erro |
+| `dados` | `livres` e `total_minutos_livres`; `ocupados` com `incluir_ocupados=True` e `conflitos` com `incluir_conflitos=True` (formato em [contrato.md](contrato.md#15-dados-no-sucesso)). Fica `null` em erro |
 | `fluxo` | as 3 etapas, cada uma com `status` `ok`, `erro` ou `pendente` |
 | `erro` | `{"tipo", "mensagem"}` ou `null` |
 
@@ -145,13 +147,13 @@ Exemplos de entrada para o `cli.py`:
 | Erro: `fim` antes do `inicio` | `{"inicio": "2026-11-05", "fim": "2026-11-04"}` |
 | Erro: fuso em um lado só | `{"inicio": "2026-11-04T00:00:00-03:00", "fim": "2026-11-05"}` |
 
-O `scripts/teste_visualizar.py` chama `executar` direto, então mostra ocupados e conflitos, que o JSON do contrato não devolve.
+O `scripts/teste_visualizar.py` chama `executar` direto, então mostra ocupados, conflitos e `total_minutos_ocupados` sem precisar das opções `incluir_*`.
 
-Ainda não há testes automáticos para este agente.
+Testes automáticos (Google simulado): `python -m pytest tests/test_agentes_json.py -k visualizar`.
 
 ## Limitações
 
-- **Só livres:** `dados` não traz ocupados nem conflitos.
+- **Ocupados e conflitos só sob demanda:** sem `incluir_ocupados`/`incluir_conflitos`, `dados` traz só os livres. As opções existem só por código, não pelo JSON de entrada.
 - **Erro do cálculo aparece no `meio`:** `meio` e `fim` rodam juntos, então não dá para separar onde falhou.
 - **`mensagem` do erro de validação:** vem do Pydantic, em texto longo e com várias linhas.
 - **Nomes das etapas em aberto:** `validacao`, `google_calendar` e `calculo` ainda precisam ser alinhados com o time.

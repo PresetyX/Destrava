@@ -19,7 +19,7 @@ O Planejador transforma a descrição de um projeto em uma lista de etapas (tare
 
 ## Contrato
 
-`AgentePlanejador().executar(projeto, prazo)` recebe a descrição e o prazo `AAAA-MM-DD` e devolve:
+`AgentePlanejador().executar(projeto, prazo, modelo=None)` recebe a descrição, o prazo `AAAA-MM-DD` e, opcionalmente, a tag do modelo do Ollama (sem ela, `config.MODELO`), e devolve o plano abaixo. O contrato completo, com erros e códigos HTTP, está em [`contrato.md`, seção 2](contrato.md#2-planejador).
 
 ```json
 { "tarefas": [
@@ -36,6 +36,12 @@ Regras validadas em código:
 - Se o modelo não entender o pedido, devolve `nao_entendi` e o agente levanta `PedidoNaoEntendido`; a API responde `{"tarefas": [], "nao_entendi": true, ...}` e o chat pede o projeto de novo.
 - Resposta fora do contrato levanta `ErroPlanejador` (a API responde `502`).
 
+Correções feitas em código, depois da validação:
+
+- **Pergunta fora do assunto** ("qual a receita de bolo?"): vira `PedidoNaoEntendido` sem chamar o LLM.
+- **Segunda chance:** se a etapa 1 for só configuração, ou se aparecer uma landing page que o pedido não tinha, o LLM recebe uma correção e responde de novo. A nova resposta só fica se tiver menos problemas.
+- **Fusão da configuração:** se a etapa 1 continuar sendo só configuração, ela é juntada à etapa 2 (entregáveis e story points somados) e o plano é renumerado.
+
 ## Story points e tempo
 
 | Item | Valor |
@@ -44,7 +50,7 @@ Regras validadas em código:
 | Tempo por story point | 60 min (`MINUTOS_POR_STORY_POINT`, `core/pomodoro.py`); com a calibração da conta, o tempo da pessoa |
 | Sem story points válidos | 60 min por tarefa |
 
-Calibração e sono da conta: seção "Primeira conversa" do [README](../README.md) e `backend/perfil.py`. Treino do modelo: `python -m scripts.treinar_story_points joined_dataset.csv`.
+Calibração e sono da conta: seção "Primeira conversa" do [README](../README.md) e `backend/perfil.py`. O modelo (`modelos/rede_neural.pt`) é treinado e exportado pelo notebook de treino; não há script de treino no repositório.
 
 ## Como testar
 

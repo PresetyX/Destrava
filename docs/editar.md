@@ -29,15 +29,50 @@ Classe `AgenteEditar` em `destrava/tools/editar.py`, mesmo formato de resposta d
 | `inicio`, `fim` | Opcionais, mas **vêm juntos** e `inicio` deve ser anterior a `fim`. Sem fuso, valem no horário de `config.FUSO` |
 | `descricao`, `local` | Opcionais |
 
-Campos ausentes ficam como estão no Google (o agente envia só o que mudou).
+Campos ausentes ficam como estão no Google (o agente envia só o que mudou). Sem nenhum campo para mudar, o Google não recebe PATCH e a resposta traz o evento como está.
+
+Regras conferidas no Google, antes do PATCH:
+
+- Evento cancelado ou excluído: erro (`LookupError`).
+- Novo `inicio` no passado: erro (`ValueError`). Manter o horário atual de um evento que já passou (ex.: só trocar o título) continua permitido.
 
 ### Saída (sucesso)
 
-`acao` = `evento_editado` e `dados.evento` com o evento atualizado (resumo do Google, pelo `evento_resumido`). `periodo` traz o início e o fim do evento. Etapas do `fluxo`: `validacao` / `google_calendar` / `conferencia`.
+`acao` = `evento_editado` e `dados.evento` com o evento atualizado, no formato do `evento_resumido`:
+
+```json
+{"evento": {"id": "abc123", "titulo": "Reunião com o time",
+            "inicio": "2026-11-20T15:00:00-03:00", "fim": "2026-11-20T16:00:00-03:00",
+            "link": "https://...", "descricao": "", "local": "",
+            "meta": "...", "concluido": true, "tempo_gasto_minutos": 90}}
+```
+
+`descricao` e `local` vêm sempre (vazios se não houver); `meta`, `concluido` e `tempo_gasto_minutos` só quando existem no evento ([contrato.md, seção 5](contrato.md#5-marcas-gravadas-no-google-agenda)). `periodo` traz o início e o fim do evento.
+
+| Etapa do `fluxo` | `detalhe` no sucesso |
+|---|---|
+| `validacao` | `{"evento_id", "campos"}` (campos do Google que mudam, ex.: `["end", "start"]`) |
+| `google_calendar` | `{"evento_id"}` |
+| `conferencia` | `{"periodo_confere": true/false}` quando o horário mudou; senão `null` |
 
 ### Saída (erro)
 
-`status` = `erro` e `acao` = `evento_nao_editado`, com `erro` = `{"tipo", "mensagem"}`. Pedido inválido não chama o Google; falha ou evento inexistente no Google marca `fluxo.meio` como erro.
+`status` = `erro` e `acao` = `evento_nao_editado`, com `erro` = `{"tipo", "mensagem"}`.
+
+- Pedido inválido: não chama o Google; `erro.tipo` = `ValidationError` e a mensagem vem limpa (sem o prefixo `Value error,`).
+- Falha no Google, evento cancelado ou mudança para o passado: `fluxo.meio` vira `erro` e `erro.tipo` é o nome da exceção. Aqui `periodo` fica `null` (diferente do Visualizar e do Criar).
+
+## Funções auxiliares (conclusão de etapas)
+
+`tools/editar.py` também guarda as funções usadas por `POST /calendar/events/{id}/concluir`:
+
+| Função | O que faz |
+|---|---|
+| `e_tarefa_do_plano(evento)` | `True` se o título começa com `[Destrava]` ou se o evento tem `meta` |
+| `tarefa_concluida(evento)` | `True` se o evento já tem `concluido = "true"` |
+| `fracao_do_trabalho(evento)` | Quanto da etapa o evento cobre (`1.0` se não foi dividida), lido da descrição; `None` se não der para saber |
+| `alteracao_de_conclusao(evento, minutos)` | Corpo do PATCH que grava `concluido` e `tempo_gasto_minutos`, preservando as outras propriedades privadas |
+| `evento_resumido(evento)` | Converte o evento bruto do Google para o formato da saída |
 
 ## Quem chama
 
@@ -52,7 +87,7 @@ Campos ausentes ficam como estão no Google (o agente envia só o que mudou).
 ## Como testar
 
 ```
-python -m pytest tests/test_calendario_api.py
+python -m pytest tests/test_calendario_api.py tests/test_concluir_tarefa.py
 ```
 
 Os testes simulam o Google, então não precisam de `credentials.json`.

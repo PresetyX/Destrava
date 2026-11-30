@@ -14,7 +14,7 @@ O Supervisor é a porta de entrada do chat. Ele recebe o pedido em texto livre, 
 | Criar um evento | `criar` | A LLM interpreta o pedido; o código valida os dados, data futura, sono e disponibilidade, e pede confirmação antes de chamar Criar |
 | Editar um evento | `editar` | Localiza pelo título e data originais; se houver um único resultado, mostra as alterações e pede confirmação antes de chamar Editar |
 | Excluir um evento | `excluir` | Localiza pelo título e data originais; se houver um único resultado, pede confirmação antes de chamar Excluir |
-| Agendar o plano de um projeto | `planejar` | Feito pelas rotas `POST /projetos/agendar` e `/confirmar` (abaixo), não pelo texto do chat |
+| Pedido de projeto | `planejar` | O Supervisor não planeja: devolve `status: "indisponivel"` com `acao: "planejar"`, e quem chamou encaminha o texto ao Planejador (no chat web, `backend/chat.py` emite `pedir_projeto`; no `cli.py`, a opção 5 chama o fluxo da opção 4). O agendamento do plano usa `preparar_agendamento` e `confirmar_agendamento` (abaixo), pelas rotas `POST /projetos/agendar` e `/confirmar` ou pela CLI |
 | Pedido incompleto | `esclarecer` | Devolve uma pergunta ao usuário |
 | Fora do escopo | `fora_escopo` | O Supervisor responde "Não entendi. Você quer criar um evento, visualizar sua agenda ou planejar um projeto?" e a próxima mensagem segue o roteamento normal |
 
@@ -22,7 +22,7 @@ O Supervisor interpreta só a **última mensagem** (sem histórico) e guarda **u
 
 ## Resposta
 
-Dicionário com `status`, `acao`, `mensagem` e, quando há, `dados`. Valores de `status`:
+Dicionário com `status`, `acao`, `mensagem` e, quando há, `dados`. No agendamento de planos vem também `classificacao`; na edição ambígua (vários eventos com o mesmo título e horário), `encerrar_conversa: true`. O formato completo de `dados` em cada caso, o JSON esperado do LLM e o contrato do agendamento estão em [`contrato.md`, seção 3](contrato.md#3-supervisor). Valores de `status`:
 
 | `status` | Significado |
 |---|---|
@@ -30,7 +30,7 @@ Dicionário com `status`, `acao`, `mensagem` e, quando há, `dados`. Valores de 
 | `confirmacao` | Aguardando "sim" ou "não" |
 | `esclarecimento` | Faltou informação; `mensagem` traz a pergunta |
 | `cancelado` | O usuário respondeu "não"; nada foi criado |
-| `indisponivel` | O Supervisor ainda não faz essa ação |
+| `indisponivel` | O Supervisor não faz essa ação pelo texto (`planejar`, `fora_escopo`), ou a edição é ambígua e deve ir para o painel (`encerrar_conversa`) |
 | `erro` | Falha ou pedido inválido; nada foi criado |
 
 ## Prazo
@@ -51,7 +51,9 @@ Fluxo de `preparar_agendamento` e `confirmar_agendamento`:
 | `corrido` | Só cabe **sem** Pomodoro | Prévia sem pausas |
 | `impossivel` | Não cabe nem sem Pomodoro | Nenhum evento; a resposta traz `minutos_faltantes_minimos` |
 
-4. A prévia fica em `cronograma_pendente`. Só o "sim" (`confirmar_agendamento(True)`) cria os eventos: antes de criar o primeiro, o Supervisor confere de novo se **todos** os horários continuam livres. "Não" descarta a prévia. Um segundo "sim" não repete a criação.
+4. A prévia fica em `cronograma_pendente`. Só o "sim" (`confirmar_agendamento(True)`) cria os eventos: antes de criar o primeiro, o Supervisor confere de novo se **todos** os horários continuam livres, e confere outra vez antes de cada criação. Se algo falhar no meio (horário ocupado, erro do Google ou horário gravado diferente do pedido), a resposta é `parcial` com os eventos já criados. "Não" descarta a prévia. Um segundo "sim" não repete a criação.
+
+As tarefas recebidas são validadas por `TarefaPlanejador`: só `etapa` (inteiro ≥ 0) e `titulo` são obrigatórios; `objetivo`, `entregaveis`, `demonstracao`, `dependencia`, `story_points` e `tempo_estimado_minutos` entram na descrição do evento. Campos extras são recusados.
 
 ## Dependências
 

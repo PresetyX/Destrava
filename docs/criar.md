@@ -13,8 +13,8 @@ O que entra e o que sai, para o supervisor saber como chamá-lo. O formato compl
 
 | | |
 |---|---|
-| **Entrada** | JSON (`dict` ou string): `{"titulo": "...", "inicio": "...", "fim": "..."}` (ISO 8601; sem fuso vale `config.FUSO`) |
-| **Saída** | JSON no mesmo formato do visualizar: `{"status", "acao", "periodo", "dados", "fluxo", "erro"}`, com `dados` = `{"evento": {"id", "titulo", "inicio", "fim", "link"}}` |
+| **Entrada** | JSON (`dict` ou string): `{"titulo": "...", "inicio": "...", "fim": "..."}` (ISO 8601; sem fuso vale `config.FUSO`). Opcionais: `descricao`, `local` e `meta` (meta do plano, gravada em `extendedProperties.private.meta`) |
+| **Saída** | JSON no mesmo formato do visualizar: `{"status", "acao", "periodo", "dados", "fluxo", "erro"}`, com `dados` = `{"evento": {"id", "titulo", "inicio", "fim", "link"}}` e, se enviados, `descricao`, `local` e `meta` |
 | **Função de entrada** | `AgenteCriar().executar_json(entrada) -> dict` |
 
 O `executar_json` recebe **um único parâmetro**, `entrada`. Não há parâmetro de confirmação: quem precisa confirmar com o usuário (o Supervisor, por exemplo) deve fazer isso **antes** de chamar o agente.
@@ -103,4 +103,5 @@ Ou, com confirmação antes de criar: `python -m scripts.teste_criar_real`.
 ## Limitações
 
 - Altera a agenda: exige o escopo de escrita.
-- Cria o evento na agenda principal e não avisa se ele conflita com outros compromissos.
+- Cria o evento na agenda principal e não avisa se ele conflita com outros compromissos (no chat, o Supervisor confere a disponibilidade e o horário de sono antes de chamar o Criar).
+- Campos extras na entrada são ignorados (o Supervisor envia `story_points` junto nos eventos de um plano).

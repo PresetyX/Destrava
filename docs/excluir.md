@@ -14,8 +14,8 @@ Arquivo `destrava/tools/excluir.py`.
 
 | Função ou método | Entrada | Saída |
 |---|---|---|
-| `AgenteExcluir().executar_json(entrada)` | `{"id": "..."}` | dicionário `RespostaAgente` ([`contrato.md`](contrato.md)) |
-| `excluir_evento_agenda(id_evento)` | ID do evento | `{"sucesso", "codigo", "id_evento", "mensagem"}` |
+| `AgenteExcluir().executar_json(entrada)` | `{"id": "..."}` (só `dict`; uma string JSON **não** é aceita e vira `id_invalido`) | dicionário `RespostaAgente` ([`contrato.md`](contrato.md)) |
+| `excluir_evento_agenda(id_evento, *, id_calendario="primary", servico=None)` | ID do evento | `{"sucesso", "codigo", "id_evento", "mensagem"}`; no sucesso, também `titulo` e `inicio` (o `start` bruto do Google) |
 
 Códigos de `excluir_evento_agenda`:
 
@@ -30,10 +30,11 @@ Códigos de `excluir_evento_agenda`:
 
 ### Saída em JSON
 
-- Sucesso: `acao` = `evento_excluido` e `dados` = `{"evento_id", "titulo"}`.
-- Erro: `status` = `erro`, `acao` = `evento_nao_excluido` e `erro` = `{"tipo": <codigo>, "mensagem"}`.
+- Sucesso: `acao` = `evento_excluido` e `dados` = `{"evento_id", "titulo"}`. As três etapas ficam `ok`; só `google_calendar` tem `detalhe` (`{"evento_id"}`).
+- Erro: `status` = `erro`, `acao` = `evento_nao_excluido` e `erro` = `{"tipo": <codigo>, "mensagem"}`. Com `id_invalido`, `validacao` vira `erro`; nos outros códigos, `validacao` fica `ok` e `google_calendar` vira `erro`.
+- `periodo` é sempre `null`, inclusive no sucesso.
 
-Etapas do `fluxo`: `validacao` / `google_calendar` / `conferencia`.
+Etapas do `fluxo`: `validacao` / `google_calendar` / `conferencia`. A `conferencia` não faz uma checagem própria: a existência do evento é conferida antes da exclusão, no `google_calendar`.
 
 ## Quem chama
 
