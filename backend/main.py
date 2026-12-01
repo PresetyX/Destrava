@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 from contextlib import asynccontextmanager
@@ -13,7 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 from backend.calendario import router as calendario_router
 from backend.chat import modelo_ollama, router as chat_router
 from backend import perfil
-from backend.story_points import ErroStoryPoints, EstimadorStoryPoints, criar_estimador
+from backend.story_points import (
+    ErroStoryPoints,
+    EstimadorStoryPoints,
+    criar_estimador,
+    montar_texto,
+)
 from destrava.agents.planejador import AgentePlanejador, ErroPlanejador, PedidoNaoEntendido
 from destrava.agents.supervisor import AgenteSupervisor
 from destrava.tools.visualizar import AgenteVisualizar
@@ -29,10 +35,37 @@ from backend.database import (
 
 RAIZ_PROJETO = Path(__file__).resolve().parents[1]
 CAMINHO_HISTORICO = RAIZ_PROJETO / "data" / "historico.json"
+CAMINHO_DATASET_STORY_POINTS = RAIZ_PROJETO / "mlops" / "global_dataset.csv"
 _LOCK_HISTORICO = Lock()
 _LOCK_AGENDAMENTO = Lock()
+_LOCK_DATASET_STORY_POINTS = Lock()
 _MEDIA_INICIAL = 30.0
 _QUANTIDADE_INICIAL = 5
+
+
+def _adicionar_tarefas_com_story_points_alterados(
+    linhas: list[tuple[str, int]],
+) -> None:
+    if not linhas:
+        return
+
+    CAMINHO_DATASET_STORY_POINTS.parent.mkdir(parents=True, exist_ok=True)
+    with _LOCK_DATASET_STORY_POINTS:
+        with CAMINHO_DATASET_STORY_POINTS.open(
+            "a+", encoding="utf-8", newline=""
+        ) as arquivo:
+            arquivo.seek(0)
+            cabecalho = next(csv.reader(arquivo), None)
+            if cabecalho is None:
+                csv.writer(arquivo).writerow(("text", "storypoints"))
+            elif cabecalho != ["text", "storypoints"]:
+                raise ValueError(
+                    "O dataset de story points deve ter as colunas "
+                    "'text' e 'storypoints'."
+                )
+
+            arquivo.seek(0, os.SEEK_END)
+            csv.writer(arquivo).writerows(linhas)
 
 
 def _salvar_historico() -> None:
@@ -279,13 +312,19 @@ def criar_projeto(
     except ErroStoryPoints as erro:
         # Servidor de IA fora do ar, chave recusada etc.
         raise HTTPException(status_code=503, detail=str(erro)) from erro
+    tarefas_alteradas = []
     for tarefa, story_points in zip(plano["tarefas"], estimativas):
+        if tarefa["story_points"] != story_points:
+            tarefas_alteradas.append(
+                (montar_texto(tarefa), story_points)
+            )
         tarefa["story_points"] = story_points
         # Cada story point vale MINUTOS_POR_STORY_POINT (60 min, pomodoro.py), o
         # mesmo tempo que o Supervisor reserva na agenda ao encaixar a tarefa.
         tarefa["tempo_estimado_minutos"] = minutos_de_trabalho(tarefa)
         print(f"Estimativa para a tarefa {tarefa['etapa']}: {tarefa['story_points']} story points")
 
+    _adicionar_tarefas_com_story_points_alterados(tarefas_alteradas)
 
     resposta: dict[str, object] = {"prazo": prazo, "tarefas": plano["tarefas"]}
     if prazo is None:

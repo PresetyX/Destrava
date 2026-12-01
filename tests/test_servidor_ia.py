@@ -323,6 +323,15 @@ def test_modo_remoto_nao_importa_torch():
 # ------------------------------------------------------ backend/main.py
 
 
+@pytest.fixture(autouse=True)
+def dataset_story_points_temporario(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        main,
+        "CAMINHO_DATASET_STORY_POINTS",
+        tmp_path / "global_dataset.csv",
+    )
+
+
 class PlanejadorFalso:
     def executar(self, projeto, prazo):
         return {"tarefas": [tarefa(1), tarefa(2, "Implementação")]}
