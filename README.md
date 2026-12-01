@@ -2,6 +2,8 @@
 
 O **Destrava** é um assistente anti-procrastinação que planeja projetos e organiza o Google Agenda por chat. O usuário descreve o que quer fazer (ou um projeto com prazo) e o **Supervisor** interpreta o pedido, chama os agentes certos e só altera a agenda depois da confirmação.
 
+**Testou?** Conta pra gente aqui: https://forms.gle/RN7twJSRi2Du1mKx9
+
 > **Quer só rodar?** Vá direto para [Como rodar](#como-rodar). Há dois modos: [tudo na sua máquina](#modo-a-tudo-local) ou [usando o servidor de IA](#modo-b-usando-o-servidor-de-ia).
 
 ## Sumário
