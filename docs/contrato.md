@@ -59,7 +59,7 @@ Exemplos:
 
 - `inicio` e `fim` com fuso os dois, ou sem fuso os dois. Só a data (`"2026-12-04"`) vale meia-noite.
 - `fim` não pode ser anterior a `inicio`. Se for **igual**, o período vira o dia inteiro (`fim = inicio + 1 dia`).
-- `duracao_minima_minutos` ausente: vale `config.DURACAO_MINIMA_LIVRE` (30 min).
+- `duracao_minima_minutos` ausente: vale `config.DURACAO_MINIMA_LIVRE` (hora livre da conta ativa; 30 min se ela não escolheu).
 
 **Criar**
 

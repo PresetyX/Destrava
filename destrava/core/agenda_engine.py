@@ -170,7 +170,7 @@ def calcular_horarios_livres(
     ocupados: list[Bloco],
     inicio: datetime,
     fim: datetime,
-    duracao_minima: timedelta = config.DURACAO_MINIMA_LIVRE,
+    duracao_minima: timedelta | None = None,
 ) -> list[HorarioLivre]:
     """Devolve as lacunas entre os blocos ocupados, dentro do período.
 
@@ -181,8 +181,9 @@ def calcular_horarios_livres(
         ocupados: blocos que ocupam horário (eventos e sono), em qualquer ordem.
         inicio: começo do período.
         fim: fim do período.
-        duracao_minima: menor lacuna que conta como livre. Padrão:
-            config.DURACAO_MINIMA_LIVRE (30 minutos).
+        duracao_minima: menor lacuna que conta como livre. Padrão (None):
+            config.DURACAO_MINIMA_LIVRE, lido na hora da chamada, para valer
+            o mínimo escolhido pela conta ativa (30 minutos de fábrica).
 
     Returns:
         Lista de HorarioLivre (início, fim e duração em minutos), em ordem.
@@ -190,6 +191,8 @@ def calcular_horarios_livres(
     Raises:
         Nenhuma exceção própria.
     """
+    if duracao_minima is None:
+        duracao_minima = config.DURACAO_MINIMA_LIVRE
     inicio = normalizar_fuso(inicio)
     fim = normalizar_fuso(fim)
 
@@ -281,7 +284,8 @@ def montar_visualizacao(
             - ocupados: cada evento e cada bloco de sono, separados e em ordem
               (eventos sobrepostos continuam aparecendo cada um com seu título);
               eventos de dia inteiro sempre aparecem aqui, com tipo "dia_inteiro";
-            - livres: lacunas com pelo menos DURACAO_MINIMA_LIVRE;
+            - livres: lacunas com pelo menos ``duracao_minima`` (padrão:
+              config.DURACAO_MINIMA_LIVRE, o mínimo da conta ativa);
             - conflitos: pares de eventos sobrepostos;
             - totais em minutos (sem contar tempo sobreposto duas vezes).
 
@@ -332,8 +336,7 @@ def montar_visualizacao(
 
     # 6. Horários livres e conflitos (o sono e os dias inteiros não geram conflito).
     livres = calcular_horarios_livres(
-        eventos_que_bloqueiam + blocos_sono, inicio, fim,
-        config.DURACAO_MINIMA_LIVRE if duracao_minima is None else duracao_minima,
+        eventos_que_bloqueiam + blocos_sono, inicio, fim, duracao_minima,
     )
     conflitos = encontrar_conflitos(eventos_que_bloqueiam)
 

@@ -3,6 +3,8 @@
  *
  *   GET  /perfil?email=      -> sleep hours and calibration of the account (null when missing).
  *   PUT  /perfil/sono        -> saves the hours to sleep and wake up.
+ *   PUT  /perfil/hora-livre  -> saves the shortest calendar gap that counts as free time.
+ *   POST /perfil/restaurar   -> back to the defaults (sleep 22h-6h, free time 30 min, 60 min per story point).
  *   POST /perfil/interpretar -> reads "11 da noite", "7h30" or "1h30" from a free-text answer.
  *   GET  /calibracao         -> sample tasks with known story points.
  *   POST /calibracao         -> minutes the user would take for each one (null = skipped).
@@ -21,7 +23,17 @@ export interface ProfileDto {
   sono: SleepDto | null;
   calibracao: { minutos_por_story_point: number } | null;
   minutos_por_story_point: number;
+  /** False until the user answers the "hora livre" question (the backend then uses 30). */
+  min_free_slot_configurado: boolean;
+  /** Shortest gap, in minutes, that counts as free time for scheduling (30 by default). */
+  min_free_slot_minutes: number;
 }
+
+/** Answers (not skipped) the backend needs to calibrate: MINIMO_RESPOSTAS_CALIBRACAO in backend/perfil.py. */
+export const MIN_CALIBRATION_ANSWERS = 3;
+
+/** Accepted range for the "hora livre", same as the backend (PUT /perfil/hora-livre). */
+export const MIN_FREE_SLOT_RANGE = { min: 10, max: 240 } as const;
 
 export interface CalibrationQuestionDto {
   titulo: string;
@@ -41,6 +53,19 @@ export const profileService = {
 
   saveSleep(email: string, sleep: SleepDto, signal?: AbortSignal): Promise<ProfileDto> {
     return request<ProfileDto>("/perfil/sono", { method: "PUT", signal, ...json({ email, ...sleep }) });
+  },
+
+  saveFreeSlot(email: string, minutes: number, signal?: AbortSignal): Promise<ProfileDto> {
+    return request<ProfileDto>("/perfil/hora-livre", {
+      method: "PUT",
+      signal,
+      ...json({ email, min_free_slot_minutes: minutes }),
+    });
+  },
+
+  /** Saves the factory values; the account stays configured (no first-run questions again). */
+  restoreDefaults(email: string, signal?: AbortSignal): Promise<ProfileDto> {
+    return request<ProfileDto>("/perfil/restaurar", { method: "POST", signal, ...json({ email }) });
   },
 
   /** "HH:MM" for dormir/acordar, minutes for duracao; null when the answer has no time in it. */

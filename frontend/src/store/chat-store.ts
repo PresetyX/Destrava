@@ -11,7 +11,12 @@ import {
   type InferenceMessage,
   inferenceService,
 } from "@/services/inference-service";
-import { pendingOnboarding, startOnboarding } from "@/services/onboarding";
+import {
+  onboardingCanStop,
+  onboardingQuickReplies,
+  pendingOnboarding,
+  startOnboarding,
+} from "@/services/onboarding";
 import { useCalendarStore } from "./calendar-store";
 
 interface ChatState {
@@ -26,7 +31,7 @@ interface ChatState {
   answerConfirmation: (messageId: string, confirmed: boolean) => Promise<void>;
   stopGenerating: () => void;
   resetConversation: () => void;
-  /** Opens the chat with the first-run questions (sleep, calibration) when the profile lacks them. */
+  /** Opens the chat with the first-run questions (sleep, free time, calibration) when the profile lacks them. */
   beginOnboarding: (account: { email: string; name: string }) => Promise<void>;
 }
 
@@ -103,6 +108,10 @@ export const useChatStore = create<ChatState>()(
               patchMessage(reply.id, () => ({ projectPlan: chunk.plan }));
             } else if (chunk.type === "confirmation_request") {
               patchMessage(reply.id, () => ({ confirmation: "pending" }));
+            } else if (chunk.type === "quick_replies") {
+              patchMessage(reply.id, () => ({ quickReplies: chunk.options }));
+            } else if (chunk.type === "stop_option") {
+              patchMessage(reply.id, () => ({ canStop: true }));
             } else if (chunk.type === "conversation_end") {
               patchMessage(reply.id, () => ({ endsConversation: true }));
               set({ conversationEnded: true });
@@ -188,6 +197,8 @@ export const useChatStore = create<ChatState>()(
             content: greeting,
             createdAt: new Date().toISOString(),
             status: "done",
+            quickReplies: onboardingQuickReplies(),
+            canStop: onboardingCanStop(),
           };
           set({ messages: [message] });
         },

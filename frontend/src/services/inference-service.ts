@@ -40,6 +40,10 @@ export type InferenceChunk =
   | { type: "project_plan"; plan: ProjectPlan }
   /** The reply asks a yes/no question: show the Sim and Não buttons. */
   | { type: "confirmation_request" }
+  /** Suggested answers (onboarding): buttons that send the text, typing still works. */
+  | { type: "quick_replies"; options: string[] }
+  /** The open question can be left: show the "Parar" button (it sends "parar"). */
+  | { type: "stop_option" }
   /** The request was settled (scheduled, cancelled, impossible): the chat starts over next time. */
   | { type: "conversation_end" };
 
@@ -141,7 +145,7 @@ const supervisor: InferenceService = {
 export const inferenceService: InferenceService = {
   async *streamChat(request, signal) {
     const last = [...request.messages].reverse().find((message) => message.role === "user");
-    // First-run questions (sleep, story-point calibration) come before any agent.
+    // First-run questions (sleep, free time, story-point calibration) come before any agent.
     if (last && routeToOnboarding(last.content)) {
       yield* onboardingStream(last.content, signal);
       return;

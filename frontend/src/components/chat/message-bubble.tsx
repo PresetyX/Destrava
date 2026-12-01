@@ -1,7 +1,7 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { CalendarPlus, Check, CircleAlert, X } from "lucide-react";
+import { CalendarPlus, Check, CircleAlert, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LogoMark } from "@/components/ui/logo";
 import { memo } from "react";
@@ -117,6 +117,14 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
           <ConfirmationButtons messageId={message.id} />
         )}
 
+        {(Boolean(message.quickReplies?.length) || message.canStop === true) && message.status === "done" && (
+          <QuickReplies
+            messageId={message.id}
+            options={message.quickReplies ?? []}
+            canStop={message.canStop ?? false}
+          />
+        )}
+
         {message.endsConversation && message.status === "done" && (
           <p
             role="status"
@@ -168,6 +176,50 @@ function ConfirmationButtons({ messageId }: { messageId: string }) {
       >
         Não
       </Button>
+    </div>
+  );
+}
+
+/** Suggested answers for the latest question, plus "Parar" when it can be left; typing still works. */
+function QuickReplies({
+  messageId,
+  options,
+  canStop,
+}: {
+  messageId: string;
+  options: string[];
+  canStop: boolean;
+}) {
+  const send = useChatStore((state) => state.sendMessage);
+  const isGenerating = useChatStore((state) => state.isGenerating);
+  // Only the latest message offers them: once answered, the buttons go away.
+  const isLatest = useChatStore((state) => state.messages.at(-1)?.id === messageId);
+  if (!isLatest) return null;
+
+  return (
+    <div role="group" aria-label="Respostas rápidas" className="mt-4 flex flex-wrap gap-2">
+      {options.map((option) => (
+        <button
+          key={option}
+          type="button"
+          disabled={isGenerating}
+          onClick={() => void send(option)}
+          className="inline-flex h-9 items-center rounded-lg border border-purple-500/30 bg-violet-600/10 px-3.5 text-sm font-medium text-violet-100 transition hover:border-violet-400/70 hover:bg-violet-600/25 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {option}
+        </button>
+      ))}
+      {canStop && (
+        <button
+          type="button"
+          disabled={isGenerating}
+          onClick={() => void send("Parar")}
+          className="inline-flex h-9 items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3.5 text-sm font-medium text-slate-300 transition hover:border-white/25 hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <Square className="size-3.5" aria-hidden="true" />
+          Parar
+        </button>
+      )}
     </div>
   );
 }

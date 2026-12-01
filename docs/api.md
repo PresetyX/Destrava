@@ -50,8 +50,10 @@ Linhas do NDJSON de `/chat/stream`:
 
 | Rota | O que faz |
 |---|---|
-| `GET /perfil` | Perfil da conta (`?email=`): sono, calibração e se o onboarding está pendente |
+| `GET /perfil` | Perfil da conta (`?email=`): sono, hora livre (`min_free_slot_minutes`, `min_free_slot_configurado`), calibração e se o onboarding está pendente |
 | `PUT /perfil/sono` | Salva a hora de dormir e de acordar (texto livre aceito) |
+| `PUT /perfil/hora-livre` | Salva `min_free_slot_minutes` (inteiro de 10 a 240): menor brecha da agenda que conta como horário livre. Sem esse campo no perfil, vale 30 |
+| `POST /perfil/restaurar` | Volta sono (22h-6h), hora livre (30 min) e story point (60 min) aos valores de fábrica. Grava os padrões no perfil, então o chat não refaz as perguntas iniciais |
 | `POST /perfil/interpretar` | Lê uma resposta do onboarding (horário ou duração) |
 
 O perfil fica em `data/perfis.json` por e-mail, até o banco de dados dos story points ficar pronto.

@@ -110,4 +110,8 @@ export interface ChatMessage {
   endsConversation?: boolean;
   /** A yes/no question asked in this turn: "pending" shows the Sim and Não buttons. */
   confirmation?: "pending" | "answered";
+  /** Suggested answers shown as buttons under the latest message; a click sends the text. */
+  quickReplies?: string[];
+  /** The question can be left without changing anything: shows the "Parar" button. */
+  canStop?: boolean;
 }

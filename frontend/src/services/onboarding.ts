@@ -3,27 +3,58 @@
  *
  *   1. Sleep: when the user goes to sleep and wakes up. Saved on the account (PUT /perfil/sono);
  *      the backend never schedules anything in that window.
- *   2. Story-point calibration: how long the user would take for each sample task of
+ *   2. Free time ("hora livre"): the shortest gap in the calendar that is worth a task
+ *      (15, 30, 45, 60 min or any value from 10 to 240). Saved on the account
+ *      (PUT /perfil/hora-livre); smaller gaps are never offered to the planner.
+ *      Accounts that never answered it keep the backend default of 30 min.
+ *   3. Story-point calibration: how long the user would take for each sample task of
  *      GET /calibracao (known story points). The backend turns the answers into the user's
  *      minutes per story point, used for every estimate from then on.
  *
  * Answers are free text ("11 da noite", "1h30", "pular") read by the backend
- * (POST /perfil/interpretar). "configurar sono" and "calibrar" restart a step later on.
+ * (POST /perfil/interpretar). "configurar sono", "configurar hora livre" and "calibrar"
+ * restart a step later on. Those reconfigurations show a "Parar" button that leaves the question
+ * without changing anything. The first-run questions have none.
+ *
+ * Calibration needs MIN_CALIBRATION_ANSWERS answers: every question shows how many are missing,
+ * and the "Pular" button only appears while skipping still leaves room for the minimum.
  */
 import { ApiError } from "./http";
 import type { InferenceChunk } from "./inference-service";
-import { type CalibrationQuestionDto, type ProfileDto, profileService } from "./profile-service";
+import {
+  type CalibrationQuestionDto,
+  MIN_CALIBRATION_ANSWERS,
+  MIN_FREE_SLOT_RANGE,
+  type ProfileDto,
+  profileService,
+} from "./profile-service";
 
+/**
+ * `canStop`: a reconfiguration the user may leave without changing anything ("Parar" button).
+ * The first-run questions have none; a calibration started with "calibrar" (`firstRun: false`) has it.
+ */
 type Step =
-  | { kind: "sleep" }
-  | { kind: "wake"; sleep: string }
-  | { kind: "calibration"; questions: CalibrationQuestionDto[]; answers: (number | null)[] };
+  | { kind: "sleep"; canStop: boolean }
+  | { kind: "wake"; sleep: string; canStop: boolean }
+  /** `thenCalibrate`: part of the first-run flow, calibration comes next. */
+  | { kind: "free_slot"; thenCalibrate: boolean; canStop: boolean }
+  | {
+      kind: "calibration";
+      questions: CalibrationQuestionDto[];
+      answers: (number | null)[];
+      /** First-run calibration: no "Parar" (the minimum must be answered), only "Pular". */
+      firstRun: boolean;
+    };
+
+type Calibration = Extract<Step, { kind: "calibration" }>;
 
 let account: { email: string; name: string } | null = null;
 let email: string | null = null;
 let step: Step | null = null;
 /** Calibration still missing after the sleep step. */
 let needsCalibration = false;
+/** The account never chose its "hora livre" (the backend uses 30 min meanwhile). */
+let needsFreeSlot = false;
 
 const normalize = (text: string) =>
   text
@@ -35,11 +66,25 @@ const normalize = (text: string) =>
 const SKIP = /^(pular|pula|pulo|proxima|nao sei|sei la|nao faco ideia|passo|skip)\b/;
 const STOP = /^(parar|para|chega|depois|mais tarde|cancelar|cancela|sair)\b/;
 const SLEEP_COMMAND = /\b(configurar|mudar|alterar|trocar|ajustar|redefinir)\b.*\b(sono|dormir|acordar)\b|\bhorarios? de sono\b/;
+const FREE_SLOT_COMMAND =
+  /\b(configurar|mudar|alterar|trocar|ajustar|redefinir)\b.*\bhoras? livres?\b|^(hora livre|tempo minimo livre)$/;
 const CALIBRATE_COMMAND = /^(calibrar|recalibrar|refazer (a )?calibracao|calibrar story points?)\b/;
 
 const ASK_SLEEP =
   "**Que horas você costuma dormir?** (ex.: 23h, meia-noite, 1 da manhã)";
 const ASK_WAKE = "**E que horas você costuma acordar?** (ex.: 7h, 6:30, 8 da manhã)";
+/** "pular" keeps the value in force: the 30 min default, or the one already chosen. */
+const askFreeSlotText = () =>
+  "**Qual o tempo mínimo que você considera como \"hora livre\" na sua agenda?** " +
+  "Brechas menores que isso não serão usadas para encaixar tarefas. " +
+  `Escolha uma opção ou digite outro valor (de ${MIN_FREE_SLOT_RANGE.min} a ${MIN_FREE_SLOT_RANGE.max} min, ex.: 20 min, 1h30). ` +
+  (needsFreeSlot
+    ? "Se preferir, responda **pular** para usar 30 min."
+    : "Para manter o valor atual, responda **pular**.");
+/** Quick answers for askFreeSlotText(); each one is read by POST /perfil/interpretar like typed text. */
+const FREE_SLOT_OPTIONS = ["15 min", "30 min", "45 min", "1 hora"];
+/** Button that skips a calibration question; read like the typed word (SKIP). */
+const SKIP_LABEL = "Pular";
 
 function sleepHours(sleep: string, wake: string): string {
   const toMinutes = (hhmm: string) => {
@@ -50,27 +95,55 @@ function sleepHours(sleep: string, wake: string): string {
   return (Math.round((minutes / 60) * 10) / 10).toLocaleString("pt-BR");
 }
 
-function question(questions: CalibrationQuestionDto[], index: number): string {
-  const q = questions[index];
+/** Answers (not skipped) still missing to reach the minimum. */
+function missingAnswers(current: Calibration): number {
+  const answered = current.answers.filter((minutes) => minutes !== null).length;
+  return Math.max(0, MIN_CALIBRATION_ANSWERS - answered);
+}
+
+/** The open question may be skipped only if the ones left (after it) can still reach the minimum. */
+function canSkip(current: Calibration): boolean {
+  const leftAfterThis = current.questions.length - current.answers.length - 1;
+  return leftAfterThis >= missingAnswers(current);
+}
+
+/** Progress toward the minimum, shown under every question. */
+function progress(current: Calibration): string {
+  const missing = missingAnswers(current);
+  if (missing === 0) {
+    return `✅ Mínimo de ${MIN_CALIBRATION_ANSWERS} respostas atingido: as próximas são opcionais, mas deixam a estimativa mais precisa.`;
+  }
+  const status = `Respondidas: **${MIN_CALIBRATION_ANSWERS - missing} de ${MIN_CALIBRATION_ANSWERS}** obrigatórias.`;
+  return canSkip(current) ? status : `${status} Esta pergunta não pode ser pulada para chegar ao mínimo.`;
+}
+
+function question(current: Calibration): string {
+  const index = current.answers.length;
+  const q = current.questions[index];
   return [
-    `**Pergunta ${index + 1}/${questions.length}: ${q.titulo}**`,
+    `**Pergunta ${index + 1}/${current.questions.length}: ${q.titulo}**`,
     q.objetivo,
     `- Entregáveis: ${q.entregaveis}`,
     `- Como demonstrar: ${q.demonstracao}`,
     "",
-    "Quanto tempo você levaria para fazer isso? (ex.: 2h, 90 min, 1 dia, ou **pular**)",
+    `Quanto tempo você levaria para fazer isso? (ex.: 2h, 90 min, 1 dia${canSkip(current) ? ", ou **pular**" : ""})`,
+    "",
+    progress(current),
   ].join("\n");
 }
 
-async function startCalibration(signal?: AbortSignal): Promise<string> {
+/** `firstRun`: part of the first-run questions (only "Pular"); false for "calibrar" ("Pular" and "Parar"). */
+async function startCalibration(firstRun: boolean, signal?: AbortSignal): Promise<string> {
   const questions = await profileService.calibrationQuestions(signal);
-  step = { kind: "calibration", questions, answers: [] };
+  const current: Calibration = { kind: "calibration", questions, answers: [], firstRun };
+  step = current;
+  const leave = firstRun ? "" : " Para sair sem mudar nada, use o botão **Parar**.";
   return [
     `Agora, ${questions.length} perguntas rápidas para eu calibrar quanto tempo **você** leva por story point. ` +
       "Para cada tarefa, diga quanto tempo levaria trabalhando nela sozinho. " +
-      "Se não souber, responda **pular**; para continuar depois, **parar**.",
+      `Responda **pelo menos ${MIN_CALIBRATION_ANSWERS}**; nas que não souber, use o botão **Pular**.${leave}`,
     "",
-    question(questions, 0),
+    question(current),
   ].join("\n");
 }
 
@@ -83,10 +156,11 @@ export async function startOnboarding(
   account = user;
   const profile: ProfileDto = await profileService.get(user.email, signal);
   needsCalibration = !profile.calibracao;
+  needsFreeSlot = !profile.min_free_slot_configurado;
   const firstName = user.name.split(" ")[0];
 
   if (!profile.sono) {
-    step = { kind: "sleep" };
+    step = { kind: "sleep", canStop: false };
     return [
       `Oi, ${firstName}! Antes de começarmos, preciso conhecer sua rotina para nunca marcar nada enquanto você dorme.`,
       "",
@@ -94,10 +168,34 @@ export async function startOnboarding(
     ].join("\n");
   }
   if (needsCalibration) {
-    return `Oi, ${firstName}! ${await startCalibration(signal)}`;
+    // The free-time question rides along with the pending first-run questions; accounts that
+    // already finished onboarding are not interrupted (they keep 30 min, or "configurar hora livre").
+    if (needsFreeSlot) {
+      step = { kind: "free_slot", thenCalibrate: true, canStop: false };
+      return `Oi, ${firstName}! Antes de começarmos, uma pergunta sobre a sua agenda.\n\n${askFreeSlotText()}`;
+    }
+    return `Oi, ${firstName}! ${await startCalibration(true, signal)}`;
   }
   step = null;
   return null;
+}
+
+/** True when the open question can be left with the "Parar" button. */
+function stoppable(current: Step | null): boolean {
+  if (!current) return false;
+  return current.kind === "calibration" ? !current.firstRun : current.canStop;
+}
+
+/** Whether the greeting's question shows the "Parar" button. */
+export function onboardingCanStop(): boolean {
+  return stoppable(step);
+}
+
+/** Buttons for the question that is open right now (shown under the greeting), if any. */
+export function onboardingQuickReplies(): string[] | undefined {
+  if (step?.kind === "free_slot") return [...FREE_SLOT_OPTIONS];
+  if (step?.kind === "calibration" && canSkip(step)) return [SKIP_LABEL];
+  return undefined;
 }
 
 /** The account whose questions are half-answered (the greeting must be shown again), or null. */
@@ -110,30 +208,71 @@ export function resetOnboarding(): void {
   email = null;
   account = null;
   needsCalibration = false;
+  needsFreeSlot = false;
+}
+
+/** After "Restaurar padrões": any half-answered question is dropped, nothing is pending any more. */
+export function profileRestored(): void {
+  step = null;
+  needsCalibration = false;
+  needsFreeSlot = false;
 }
 
 /** True when this message answers an onboarding question (or asks to redo one). */
 export function routeToOnboarding(text: string): boolean {
   if (!email) return false;
   const t = normalize(text);
-  return step !== null || SLEEP_COMMAND.test(t) || CALIBRATE_COMMAND.test(t);
+  return step !== null || SLEEP_COMMAND.test(t) || FREE_SLOT_COMMAND.test(t) || CALIBRATE_COMMAND.test(t);
 }
 
 function* say(text: string): Generator<InferenceChunk> {
   yield { type: "token", value: text };
 }
 
-async function* answerSleep(text: string, signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
+/** Asks the free-time question (its buttons come from onboardingQuickReplies). */
+function* askFreeSlot(text: string): Generator<InferenceChunk> {
+  yield* say(text);
+}
+
+/** "Parar" during "configurar sono": nothing was saved yet, the hours in force stay. */
+async function* keepSleep(signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
+  step = null;
+  const { sono } = await profileService.get(email!, signal);
+  yield* say(
+    sono
+      ? `Tudo bem, mantive seu horário de sono: dormir às **${sono.dormir}** e acordar às **${sono.acordar}**.`
+      : "Tudo bem, nada foi alterado.",
+  );
+}
+
+async function* answerSleep(
+  current: Extract<Step, { kind: "sleep" }>,
+  text: string,
+  signal?: AbortSignal,
+): AsyncGenerator<InferenceChunk> {
+  if (current.canStop && STOP.test(normalize(text))) {
+    yield* keepSleep(signal);
+    return;
+  }
   const sleep = await profileService.interpret(text, "dormir", signal);
   if (typeof sleep !== "string") {
     yield* say(`Não consegui entender esse horário. ${ASK_SLEEP}`);
     return;
   }
-  step = { kind: "wake", sleep };
+  step = { kind: "wake", sleep, canStop: current.canStop };
   yield* say(`Anotado: você dorme às **${sleep}**. ${ASK_WAKE}`);
 }
 
-async function* answerWake(sleep: string, text: string, signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
+async function* answerWake(
+  current: Extract<Step, { kind: "wake" }>,
+  text: string,
+  signal?: AbortSignal,
+): AsyncGenerator<InferenceChunk> {
+  if (current.canStop && STOP.test(normalize(text))) {
+    yield* keepSleep(signal);
+    return;
+  }
+  const { sleep } = current;
   const wake = await profileService.interpret(text, "acordar", signal);
   if (typeof wake !== "string") {
     yield* say(`Não consegui entender esse horário. ${ASK_WAKE}`);
@@ -143,19 +282,87 @@ async function* answerWake(sleep: string, text: string, signal?: AbortSignal): A
     await profileService.saveSleep(email!, { dormir: sleep, acordar: wake }, signal);
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 422) throw error;
-    step = { kind: "sleep" };
+    step = { kind: "sleep", canStop: current.canStop };
     yield* say(`${error.message}\n\n${ASK_SLEEP}`);
     return;
   }
   const saved =
     `Pronto, salvei na sua conta: você dorme das **${sleep}** às **${wake}** (${sleepHours(sleep, wake)} h). ` +
     "Não vou marcar nada nesse período.";
+  if (needsFreeSlot) {
+    step = { kind: "free_slot", thenCalibrate: needsCalibration, canStop: current.canStop };
+    yield* askFreeSlot(`${saved}\n\n${askFreeSlotText()}`);
+    return;
+  }
   if (!needsCalibration) {
     step = null;
     yield* say(`${saved} Para mudar depois, é só escrever **configurar sono**.`);
     return;
   }
-  yield* say(`${saved}\n\n${await startCalibration(signal)}`);
+  yield* say(`${saved}\n\n${await startCalibration(true, signal)}`);
+}
+
+function formatMinutes(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours}h${String(rest).padStart(2, "0")}` : `${hours}h`;
+}
+
+async function* answerFreeSlot(
+  current: Extract<Step, { kind: "free_slot" }>,
+  text: string,
+  signal?: AbortSignal,
+): AsyncGenerator<InferenceChunk> {
+  const t = normalize(text);
+  let saved: string;
+
+  if (SKIP.test(t) || STOP.test(t)) {
+    // Nothing is saved, so the value in force stays: 30 min for an account that never chose one,
+    // or what the user chose before (when the question came from "configurar hora livre").
+    const { min_free_slot_minutes: current } = await profileService.get(email!, signal);
+    saved = needsFreeSlot
+      ? `Tudo bem, vou considerar **${formatMinutes(current)}** (padrão) como hora livre.`
+      : `Tudo bem, mantive sua hora livre em **${formatMinutes(current)}**.`;
+    saved += " Para mudar, escreva **configurar hora livre**.";
+  } else {
+    const minutes = await profileService.interpret(text, "duracao", signal);
+    if (typeof minutes !== "number") {
+      yield* askFreeSlot(`Não entendi esse tempo. ${askFreeSlotText()}`);
+      return;
+    }
+    try {
+      const profile = await profileService.saveFreeSlot(email!, minutes, signal);
+      needsFreeSlot = false;
+      saved =
+        `Anotado: só vou considerar livres as brechas de pelo menos **${formatMinutes(profile.min_free_slot_minutes)}** ` +
+        "na sua agenda. Para mudar, escreva **configurar hora livre**.";
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 422) throw error;
+      yield* askFreeSlot(`${error.message}\n\n${askFreeSlotText()}`);
+      return;
+    }
+  }
+
+  if (current.thenCalibrate && needsCalibration) {
+    yield* say(`${saved}\n\n${await startCalibration(true, signal)}`);
+    return;
+  }
+  step = null;
+  yield* say(saved);
+}
+
+/**
+ * What holds when a calibration ends without saving (stopped, or too few answers): nothing
+ * changed, so the value in force stays. 60 min for an account that never calibrated, or the
+ * user's previous calibration (or the restored default) when recalibrating.
+ */
+async function keptCalibration(signal?: AbortSignal): Promise<string> {
+  const profile = await profileService.get(email!, signal);
+  const minutes = profile.minutos_por_story_point;
+  return profile.calibracao
+    ? `Mantive seu tempo atual de **${minutes} min** por story point.`
+    : `Até você calibrar, cada story point vale **${minutes} min**.`;
 }
 
 async function* answerCalibration(
@@ -164,11 +371,31 @@ async function* answerCalibration(
   signal?: AbortSignal,
 ): AsyncGenerator<InferenceChunk> {
   const t = normalize(text);
+  if (STOP.test(t) && current.firstRun) {
+    // First run: the calibration must be answered (no "Parar"); the minimum is small.
+    yield* say(
+      `Para estimar seus tempos preciso de pelo menos **${MIN_CALIBRATION_ANSWERS} respostas** nesta primeira calibração. ` +
+        "Se não souber esta, use **Pular**.\n\n" +
+        question(current),
+    );
+    return;
+  }
   if (STOP.test(t)) {
     step = null;
     yield* say(
-      "Tudo bem! Até você calibrar, cada story point vale **60 min**. Quando quiser, escreva **calibrar**. " +
+      `Tudo bem! ${await keptCalibration(signal)} Quando quiser, escreva **calibrar**. ` +
         "Já pode me pedir um projeto ou perguntar pela sua agenda.",
+    );
+    return;
+  }
+
+  if (SKIP.test(t) && !canSkip(current)) {
+    const missing = missingAnswers(current);
+    yield* say(
+      `Esta não pode ser pulada: ${missing === 1 ? "falta 1 resposta" : `faltam ${missing} respostas`} ` +
+        `para o mínimo de ${MIN_CALIBRATION_ANSWERS} e não sobram perguntas suficientes. ` +
+        "Dê sua melhor estimativa (ex.: 2h, 90 min, 1 dia).\n\n" +
+        question(current),
     );
     return;
   }
@@ -179,7 +406,7 @@ async function* answerCalibration(
     if (typeof value !== "number") {
       yield* say(
         "Não entendi esse tempo. Responda algo como **2h**, **45 min**, **1 dia** ou **pular**.\n\n" +
-          question(current.questions, current.answers.length),
+          question(current),
       );
       return;
     }
@@ -188,7 +415,7 @@ async function* answerCalibration(
   current.answers.push(minutes);
 
   if (current.answers.length < current.questions.length) {
-    yield* say(question(current.questions, current.answers.length));
+    yield* say(question(current));
     return;
   }
 
@@ -197,7 +424,7 @@ async function* answerCalibration(
     await profileService.saveCalibration(current.answers, signal);
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 422) throw error;
-    yield* say(`${error.message} Escreva **calibrar** para tentar de novo; até lá, cada story point vale 60 min.`);
+    yield* say(`${error.message} ${await keptCalibration(signal)} Escreva **calibrar** para tentar de novo.`);
     return;
   }
   needsCalibration = false;
@@ -211,16 +438,20 @@ async function* answerCalibration(
 export async function* onboardingStream(text: string, signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
   const t = normalize(text);
   if (SLEEP_COMMAND.test(t)) {
-    step = { kind: "sleep" };
+    step = { kind: "sleep", canStop: true };
     yield* say(ASK_SLEEP);
-    return;
-  }
-  if (CALIBRATE_COMMAND.test(t)) {
-    yield* say(await startCalibration(signal));
-    return;
-  }
-  if (!step) return;
-  if (step.kind === "sleep") yield* answerSleep(text, signal);
-  else if (step.kind === "wake") yield* answerWake(step.sleep, text, signal);
-  else yield* answerCalibration(step, text, signal);
+  } else if (FREE_SLOT_COMMAND.test(t)) {
+    step = { kind: "free_slot", thenCalibrate: false, canStop: true };
+    yield* askFreeSlot(askFreeSlotText());
+  } else if (CALIBRATE_COMMAND.test(t)) {
+    yield* say(await startCalibration(false, signal));
+  } else if (step?.kind === "sleep") yield* answerSleep(step, text, signal);
+  else if (step?.kind === "wake") yield* answerWake(step, text, signal);
+  else if (step?.kind === "free_slot") yield* answerFreeSlot(step, text, signal);
+  else if (step?.kind === "calibration") yield* answerCalibration(step, text, signal);
+  // Whatever question is open now: its quick answers ("15 min"…, "Pular") and, when it can be
+  // left, the "Parar" button.
+  const options = onboardingQuickReplies();
+  if (options) yield { type: "quick_replies", options };
+  if (stoppable(step)) yield { type: "stop_option" };
 }

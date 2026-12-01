@@ -53,7 +53,8 @@ def _formatar_horarios(resposta: dict) -> str:
     dados = resposta["dados"]
     livres = dados["livres"]
     if not livres:
-        return "Não encontrei horários livres no período consultado."
+        minimo = round(config.DURACAO_MINIMA_LIVRE.total_seconds() / 60)
+        return f"Não encontrei horários livres (de pelo menos {minimo} min) no período consultado."
 
     minutos = round(float(dados["total_minutos_livres"]))
     horas, resto = divmod(minutos, 60)

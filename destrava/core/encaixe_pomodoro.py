@@ -37,7 +37,12 @@ def periodo_acordado(dia) -> tuple[datetime, datetime]:
 
 
 def _janelas_acordadas(livres: list[dict], agora: datetime) -> list[list[datetime]]:
-    """Clipa blocos a partir de agora e separa por dia, entre acordar e dormir."""
+    """Clipa blocos a partir de agora e separa por dia, entre acordar e dormir.
+
+    Depois do recorte, uma janela pode ficar menor que a "hora livre" da conta
+    (config.DURACAO_MINIMA_LIVRE): ex.: livre das 14h às 15h, agora 14h40 e
+    mínimo de 30 min. Essas sobras não contam como horário livre.
+    """
     janelas = []
     for bloco in livres:
         inicio = _no_fuso(datetime.fromisoformat(bloco["inicio"]))
@@ -61,7 +66,8 @@ def _janelas_acordadas(livres: list[dict], agora: datetime) -> list[list[datetim
             unidas[-1][1] = max(unidas[-1][1], b)
         else:
             unidas.append([a, b])
-    return unidas
+    minimo = config.DURACAO_MINIMA_LIVRE
+    return [janela for janela in unidas if janela[1] - janela[0] >= minimo]
 
 
 def _descricao_planejamento(

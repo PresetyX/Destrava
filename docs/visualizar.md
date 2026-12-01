@@ -22,7 +22,7 @@ Classe `AgenteVisualizar` em `destrava/tools/visualizar.py`.
 { "inicio": "2026-11-04T00:00:00-03:00", "fim": "2026-11-05T00:00:00-03:00", "duracao_minima_minutos": 60 }
 ```
 
-`duracao_minima_minutos` é opcional (inteiro ≥ 0): a menor lacuna devolvida como livre. Sem ele, vale `config.DURACAO_MINIMA_LIVRE` (30 min).
+`duracao_minima_minutos` é opcional (inteiro ≥ 0): a menor lacuna devolvida como livre. Sem ele, vale `config.DURACAO_MINIMA_LIVRE`: a hora livre da conta ativa (`min_free_slot_minutes` do perfil) ou 30 min.
 
 Validada por `PedidoVisualizacao` (`destrava/core/models.py`):
 

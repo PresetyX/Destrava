@@ -119,7 +119,15 @@ RAG_SIMILARIDADE_MINIMA = 0.30  # cosseno mínimo para um trecho entrar pela bus
 FUSO = ZoneInfo("America/Sao_Paulo")
 HORARIO_ACORDAR = time(6, 0)
 HORARIO_DORMIR = time(22, 0)
-DURACAO_MINIMA_LIVRE = timedelta(minutes=30)
+# Menor lacuna da agenda que conta como "hora livre" (cabe uma tarefa).
+# O valor abaixo é o padrão; cada conta pode escolher o seu no onboarding
+# (backend/perfil.py, min_free_slot_minutes), que substitui
+# DURACAO_MINIMA_LIVRE enquanto a conta está ativa. Quem lê o valor deve usar
+# config.DURACAO_MINIMA_LIVRE na hora do cálculo (não importar o nome).
+MIN_FREE_SLOT_MINUTOS_PADRAO = 30
+MIN_FREE_SLOT_MINUTOS_MINIMO = 10
+MIN_FREE_SLOT_MINUTOS_MAXIMO = 240
+DURACAO_MINIMA_LIVRE = timedelta(minutes=MIN_FREE_SLOT_MINUTOS_PADRAO)
 # Eventos de dia inteiro (feriado, aniversário, viagem) sempre aparecem na lista.
 # False: não ocupam horário (não tiram horários livres nem geram conflitos).
 #        É o padrão do Google, que marca esses eventos como "disponível".

@@ -347,14 +347,15 @@ Sobre a `CHAVE_API_IA`: ela protege o serviço de story points. O Ollama não co
 
 Na landing page, o usuário aceita os termos (modal de consentimento) e entra com o Google. O backend faz o OAuth (`POST /auth/google/session`), registra o consentimento em `consentimento.json` e ativa o perfil da conta.
 
-### Primeira conversa: sono e calibração
+### Primeira conversa: sono, hora livre e calibração
 
-Na primeira vez que uma conta abre o chat, a IA faz duas rodadas de perguntas antes de qualquer pedido (`frontend/src/services/onboarding.ts`):
+Na primeira vez que uma conta abre o chat, a IA faz três rodadas de perguntas antes de qualquer pedido (`frontend/src/services/onboarding.ts`):
 
 1. **Sono:** que horas a pessoa dorme e acorda (texto livre: "11 da noite", "meia-noite", "7h30"). Fica salvo na conta (`PUT /perfil/sono`) e substitui `HORARIO_DORMIR`/`HORARIO_ACORDAR` do `config.py`: nada é agendado nesse período, inclusive para quem dorme depois da meia-noite.
-2. **Calibração dos story points:** as 10 tarefas de `GET /calibracao` (story points conhecidos, de 1 a 13). Para cada uma a pessoa diz quanto tempo levaria ("2h", "90 min", "1 dia") ou responde "pular". O backend descarta respostas mais de 3x fora da mediana e usa a média ponderada pelos pontos; o resultado vira o tempo de cada story point da conta (sem calibração, 60 min). Mínimo de 3 respostas.
+2. **Hora livre:** o tempo mínimo de uma brecha na agenda para ela contar como horário livre (botões 15 min, 30 min, 45 min, 1 hora, ou qualquer valor de 10 a 240 min em texto livre). Fica salvo na conta (`PUT /perfil/hora-livre`, campo `min_free_slot_minutes`) e substitui `DURACAO_MINIMA_LIVRE` do `config.py`: brechas menores não aparecem como livres nem recebem tarefas do planejador. Contas que nunca responderam (ou que responderam "pular") ficam com 30 min.
+3. **Calibração dos story points:** as 10 tarefas de `GET /calibracao` (story points conhecidos, de 1 a 13). Para cada uma a pessoa diz quanto tempo levaria ("2h", "90 min", "1 dia") ou responde "pular". O backend descarta respostas mais de 3x fora da mediana e usa a média ponderada pelos pontos; o resultado vira o tempo de cada story point da conta (sem calibração, 60 min). Mínimo de 3 respostas.
 
-Depois, "configurar sono" e "calibrar" no chat refazem cada rodada. O perfil fica em `data/perfis.json` (por e-mail); a migração para banco de dados está pendente (TODO em `backend/perfil.py`).
+Depois, "configurar sono", "configurar hora livre" e "calibrar" no chat refazem cada rodada; as mesmas opções ficam no menu da conta (canto superior direito), junto com **Restaurar padrões** (`POST /perfil/restaurar`: sono 22h-6h, hora livre 30 min e 60 min por story point, sem refazer as perguntas iniciais). O perfil fica em `data/perfis.json` (por e-mail); a migração para banco de dados está pendente (TODO em `backend/perfil.py`).
 
 ### Chat com o Supervisor
 
@@ -411,7 +412,7 @@ Todas as rotas estão em [`docs/api.md`](docs/api.md). Resumo:
 | `POST /prazos/interpretar` | Lê um prazo em texto ("até amanhã", "20/12") |
 | `POST /projetos/agendar`, `POST /projetos/agendar/confirmar` | Classifica o prazo, mostra a prévia e cria os eventos |
 | `GET /calibracao`, `POST /calibracao` | Tarefas de calibração e envio dos tempos |
-| `GET /perfil`, `PUT /perfil/sono`, `POST /perfil/interpretar` | Perfil da conta e leitura das respostas do onboarding |
+| `GET /perfil`, `PUT /perfil/sono`, `PUT /perfil/hora-livre`, `POST /perfil/restaurar`, `POST /perfil/interpretar` | Perfil da conta e leitura das respostas do onboarding |
 
 Erros do planejador voltam como `422` (entrada ou prazo inválido), `502` (resposta da IA fora do contrato) ou `503` (Ollama ou serviço de story points indisponível), com a mensagem em `detail`.
 
@@ -428,6 +429,9 @@ curl "http://127.0.0.1:8000/perfil?email=voce@gmail.com"
 curl -X PUT http://127.0.0.1:8000/perfil/sono \
   -H "Content-Type: application/json" \
   -d '{"email": "voce@gmail.com", "dormir": "23:30", "acordar": "7h"}'
+curl -X PUT http://127.0.0.1:8000/perfil/hora-livre \
+  -H "Content-Type: application/json" \
+  -d '{"email": "voce@gmail.com", "min_free_slot_minutes": 45}'
 curl -X POST http://127.0.0.1:8000/calibracao \
   -H "Content-Type: application/json" \
   -d '[30, 70, null, 80, 50, 100, 60, 10, 40, 130]'
@@ -517,7 +521,7 @@ backend/
 ├── main.py                    API FastAPI: projetos, prazos, agendamento de planos e calibração
 ├── chat.py                    /chat/stream, /chat/confirmar e /chat/reiniciar (Supervisor, NDJSON)
 ├── calendario.py              login Google, consentimento e CRUD de eventos (/auth/*, /calendar/events)
-├── perfil.py                  perfil da conta: sono e calibração (/perfil)
+├── perfil.py                  perfil da conta: sono, hora livre e calibração (/perfil)
 ├── history_models.py          modelos do histórico de tarefas concluídas
 ├── database.py                story points associados aos eventos (data/eventos.db)
 ├── story_points.py            estimador de story points: local (torch) ou cliente HTTP do servidor de IA
@@ -552,7 +556,7 @@ Gerados em tempo de execução (fora do Git): `data/` (perfis, histórico, `even
 
 ## Configuração
 
-Fuso horário (`America/Sao_Paulo`), horários padrão de acordar e dormir (6h e 22h, substituídos pelo perfil da conta), duração mínima de um horário livre (30 min), reserva livre por dia (2 h), comportamento de eventos de dia inteiro e parâmetros do RAG ficam em `destrava/core/config.py`. O que muda de máquina para máquina (servidor de IA, modelos, tempos limite e chave) vem das [variáveis de ambiente](#variáveis-de-ambiente).
+Fuso horário (`America/Sao_Paulo`), horários padrão de acordar e dormir (6h e 22h, substituídos pelo perfil da conta), duração mínima padrão de um horário livre (30 min, substituída pela hora livre da conta), reserva livre por dia (2 h), comportamento de eventos de dia inteiro e parâmetros do RAG ficam em `destrava/core/config.py`. O que muda de máquina para máquina (servidor de IA, modelos, tempos limite e chave) vem das [variáveis de ambiente](#variáveis-de-ambiente).
 
 ## Problemas comuns
 

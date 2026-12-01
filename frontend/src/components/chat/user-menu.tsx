@@ -1,16 +1,54 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarCheck2, LogOut } from "lucide-react";
+import { CalendarCheck2, Clock, Gauge, LogOut, Moon, RotateCcw } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Modal } from "@/components/ui/modal";
 import { useDismiss } from "@/hooks/use-dismiss";
 import { getInitials } from "@/lib/format";
 import type { User } from "@/lib/types";
 import { useAuthStore } from "@/store/auth-store";
 import { useCalendarStore } from "@/store/calendar-store";
-import { useChatStore } from "@/store/chat-store";
+import { ApiError } from "@/services/http";
+import { profileRestored } from "@/services/onboarding";
+import { profileService } from "@/services/profile-service";
+import { selectAwaitingAnswer, useChatStore } from "@/store/chat-store";
+import { toast } from "@/store/toast-store";
 import { useUiStore } from "@/store/ui-store";
+
+/** Each option starts the matching question in the chat (services/onboarding.ts). */
+const ADJUSTMENTS = [
+  { label: "Ajustar horário de sono", command: "configurar sono", icon: Moon },
+  { label: "Ajustar hora livre", command: "configurar hora livre", icon: Clock },
+  { label: "Recalibrar story points", command: "calibrar", icon: Gauge },
+] as const;
+
+function MenuItem({
+  icon,
+  disabled,
+  onClick,
+  children,
+}: {
+  icon: ReactNode;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled}
+      onClick={onClick}
+      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-200 transition hover:bg-white/8 hover:text-white disabled:pointer-events-none disabled:opacity-45"
+    >
+      {icon}
+      {children}
+    </button>
+  );
+}
 
 export function Avatar({ user, size = "size-9" }: { user: User; size?: string }) {
   if (user.avatarUrl) {
@@ -38,6 +76,10 @@ export function UserMenu({ user }: { user: User }) {
   const router = useRouter();
   const signOut = useAuthStore((state) => state.signOut);
   const [open, setOpen] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  // The options type into the chat: wait while a reply streams or a Sim/Não question is open.
+  const chatBusy = useChatStore((state) => state.isGenerating || selectAwaitingAnswer(state));
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
 
@@ -50,6 +92,25 @@ export function UserMenu({ user }: { user: User }) {
     useCalendarStore.getState().reset();
     await signOut();
     router.replace("/");
+  }
+
+  function adjust(command: string) {
+    setOpen(false);
+    void useChatStore.getState().sendMessage(command);
+  }
+
+  async function handleRestore() {
+    setRestoring(true);
+    try {
+      await profileService.restoreDefaults(user.email);
+      profileRestored();
+      setConfirmRestore(false);
+      toast.success("Padrões restaurados: sono das 22h às 6h, hora livre de 30 min e 60 min por story point.");
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : "Não foi possível restaurar os padrões. Tente novamente.");
+    } finally {
+      setRestoring(false);
+    }
   }
 
   return (
@@ -96,18 +157,59 @@ export function UserMenu({ user }: { user: User }) {
               <CalendarCheck2 className="size-3.5 shrink-0" aria-hidden="true" />
               Google Agenda conectado (leitura e escrita)
             </p>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={handleSignOut}
-              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-200 transition hover:bg-white/8 hover:text-white"
+            <p className="px-3 pt-1.5 pb-1 text-[0.68rem] font-medium tracking-wide text-muted uppercase">
+              Preferências
+            </p>
+            {ADJUSTMENTS.map(({ label, command, icon: Icon }) => (
+              <MenuItem
+                key={command}
+                icon={<Icon className="size-4 text-muted" aria-hidden="true" />}
+                disabled={chatBusy}
+                onClick={() => adjust(command)}
+              >
+                {label}
+              </MenuItem>
+            ))}
+            <MenuItem
+              icon={<RotateCcw className="size-4 text-muted" aria-hidden="true" />}
+              onClick={() => {
+                setOpen(false);
+                setConfirmRestore(true);
+              }}
             >
-              <LogOut className="size-4 text-muted" aria-hidden="true" />
+              Restaurar padrões
+            </MenuItem>
+            <div className="mx-3 my-1.5 h-px bg-purple-500/15" aria-hidden="true" />
+            <MenuItem icon={<LogOut className="size-4 text-muted" aria-hidden="true" />} onClick={handleSignOut}>
               Sair da conta
-            </button>
+            </MenuItem>
           </motion.div>
         )}
       </AnimatePresence>
+
+      <Modal
+        open={confirmRestore}
+        onClose={() => setConfirmRestore(false)}
+        title="Restaurar padrões?"
+        description="Suas preferências voltam aos valores de fábrica. Eventos já marcados na agenda não mudam."
+        busy={restoring}
+        footer={
+          <>
+            <Button variant="secondary" disabled={restoring} onClick={() => setConfirmRestore(false)}>
+              Cancelar
+            </Button>
+            <Button icon={<RotateCcw className="size-4" aria-hidden="true" />} loading={restoring} onClick={handleRestore}>
+              Restaurar
+            </Button>
+          </>
+        }
+      >
+        <ul className="space-y-1.5 text-sm text-slate-300">
+          <li>• Sono: dormir às 22h e acordar às 6h</li>
+          <li>• Hora livre: brechas de pelo menos 30 min</li>
+          <li>• Story point: 60 min de trabalho (desfaz a calibração)</li>
+        </ul>
+      </Modal>
     </div>
   );
 }

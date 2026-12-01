@@ -1,10 +1,13 @@
-"""Perfil do usuário: horário de sono e calibração dos story points.
+"""Perfil do usuário: horário de sono, "hora livre" e calibração dos story points.
 
 O perfil fica na conta (e-mail do Google) e vale para o backend inteiro, que
 atende uma conta por vez (um token do Google por máquina). Ao entrar, o perfil
 da conta é aplicado:
     - sono -> config.HORARIO_DORMIR / config.HORARIO_ACORDAR (agenda_engine,
       encaixe_pomodoro e Supervisor leem esses valores na hora do cálculo);
+    - hora livre (min_free_slot_minutes) -> config.DURACAO_MINIMA_LIVRE: menor
+      lacuna da agenda que conta como horário livre para encaixar uma tarefa
+      (perfis sem esse campo continuam com o padrão de 30 minutos);
     - calibração -> pomodoro.MINUTOS_POR_STORY_POINT (tempo de cada story point).
 
 TODO(BD): o perfil ainda fica em data/perfis.json. Quando o banco de dados dos
@@ -14,18 +17,20 @@ banco (o resto do módulo não muda).
 Rotas:
     GET  /perfil                      perfil da conta (onboarding pendente?)
     PUT  /perfil/sono                 salva os horários de dormir e acordar
+    PUT  /perfil/hora-livre           salva o tempo mínimo de uma "hora livre"
+    POST /perfil/restaurar            volta sono, hora livre e story points ao padrão
     POST /perfil/interpretar          lê "11 da noite", "7h30", "1h30"...
 """
 
 import json
 import statistics
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
 from destrava.core import config, pomodoro
 from destrava.core.horario import interpretar_duracao, interpretar_horario
@@ -40,12 +45,15 @@ _LOCK = Lock()
 _PADRAO_DORMIR = config.HORARIO_DORMIR
 _PADRAO_ACORDAR = config.HORARIO_ACORDAR
 _PADRAO_MINUTOS_SP = pomodoro.MINUTOS_POR_STORY_POINT
+_PADRAO_MIN_FREE_SLOT = config.MIN_FREE_SLOT_MINUTOS_PADRAO
 
 SONO_MINIMO_HORAS = 3
 SONO_MAXIMO_HORAS = 14
 MINIMO_RESPOSTAS_CALIBRACAO = 3
 MINUTOS_SP_MINIMO = 5
 MINUTOS_SP_MAXIMO = 8 * 60
+MIN_FREE_SLOT_MINIMO = config.MIN_FREE_SLOT_MINUTOS_MINIMO
+MIN_FREE_SLOT_MAXIMO = config.MIN_FREE_SLOT_MINUTOS_MAXIMO
 
 _email_ativo: str | None = None
 
@@ -87,13 +95,28 @@ def _atualizar_perfil(email: str, **campos: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def min_free_slot_do_perfil(perfil: dict[str, Any]) -> int:
+    """Minutos mínimos de uma "hora livre" do perfil; 30 se faltar ou for inválido.
+
+    Retrocompatível: perfis salvos antes deste campo (ou com um valor fora da
+    faixa, editado à mão no JSON) ficam com o padrão.
+    """
+    valor = perfil.get("min_free_slot_minutes")
+    if isinstance(valor, bool) or not isinstance(valor, int):
+        return _PADRAO_MIN_FREE_SLOT
+    if not MIN_FREE_SLOT_MINIMO <= valor <= MIN_FREE_SLOT_MAXIMO:
+        return _PADRAO_MIN_FREE_SLOT
+    return valor
+
+
 def aplicar_perfil(perfil: dict[str, Any]) -> None:
-    """Aplica o sono e a calibração do perfil (ou os padrões, se faltarem)."""
+    """Aplica o sono, a hora livre e a calibração do perfil (ou os padrões, se faltarem)."""
     sono = perfil.get("sono") or {}
     config.HORARIO_DORMIR = time.fromisoformat(sono["dormir"]) if "dormir" in sono else _PADRAO_DORMIR
     config.HORARIO_ACORDAR = time.fromisoformat(sono["acordar"]) if "acordar" in sono else _PADRAO_ACORDAR
     calibracao = perfil.get("calibracao") or {}
     pomodoro.MINUTOS_POR_STORY_POINT = int(calibracao.get("minutos_por_story_point") or _PADRAO_MINUTOS_SP)
+    config.DURACAO_MINIMA_LIVRE = timedelta(minutes=min_free_slot_do_perfil(perfil))
 
 
 def ativar_conta(email: str | None) -> None:
@@ -167,12 +190,25 @@ def salvar_calibracao(minutos_por_sp: float, respostas: list[int | None]) -> Non
         )
 
 
+def validar_min_free_slot(minutos: int) -> int:
+    """Confere a faixa da hora livre. Raises: ValueError com a mensagem para o usuário."""
+    if not MIN_FREE_SLOT_MINIMO <= minutos <= MIN_FREE_SLOT_MAXIMO:
+        raise ValueError(
+            f"Escolha uma hora livre entre {MIN_FREE_SLOT_MINIMO} e {MIN_FREE_SLOT_MAXIMO} minutos "
+            f"(você informou {minutos} min)."
+        )
+    return minutos
+
+
 def _resumo(email: str) -> dict[str, Any]:
     perfil = obter_perfil(email)
     calibracao = perfil.get("calibracao")
     return {
         "email": email,
         "sono": perfil.get("sono"),
+        # Se o usuário já escolheu a hora livre, e o valor que vale (padrão 30).
+        "min_free_slot_configurado": "min_free_slot_minutes" in perfil,
+        "min_free_slot_minutes": min_free_slot_do_perfil(perfil),
         "calibracao": (
             {"minutos_por_story_point": calibracao["minutos_por_story_point"]} if calibracao else None
         ),
@@ -191,6 +227,16 @@ class SonoRequest(BaseModel):
     email: str | None = None
     dormir: str
     acordar: str
+
+
+class HoraLivreRequest(BaseModel):
+    email: str | None = None
+    # Inteiro de verdade: "45" (texto) ou 45.5 não passam; a faixa é conferida na rota.
+    min_free_slot_minutes: StrictInt
+
+
+class RestaurarRequest(BaseModel):
+    email: str | None = None
 
 
 class InterpretarRequest(BaseModel):
@@ -233,6 +279,46 @@ def salvar_sono(corpo: SonoRequest) -> dict[str, Any]:
             ),
         )
     _atualizar_perfil(conta, sono={"dormir": f"{dormir:%H:%M}", "acordar": f"{acordar:%H:%M}"})
+    if conta == _email_ativo or _email_ativo is None:
+        ativar_conta(conta)
+    return _resumo(conta)
+
+
+@router.put("/perfil/hora-livre")
+def salvar_hora_livre(corpo: HoraLivreRequest) -> dict[str, Any]:
+    """Tempo mínimo (minutos) de uma lacuna na agenda para contar como horário livre."""
+    conta = _conta(corpo.email)
+    try:
+        minutos = validar_min_free_slot(corpo.min_free_slot_minutes)
+    except ValueError as erro:
+        raise HTTPException(status_code=422, detail=str(erro)) from erro
+    _atualizar_perfil(conta, min_free_slot_minutes=minutos)
+    if conta == _email_ativo or _email_ativo is None:
+        ativar_conta(conta)
+    return _resumo(conta)
+
+
+def restaurar_padroes(email: str) -> None:
+    """Grava no perfil os valores de fábrica de sono, hora livre e story points.
+
+    Grava os padrões explicitamente (em vez de apagar os campos) para o chat
+    não refazer as perguntas iniciais: a conta segue configurada, só que com os
+    valores de fábrica. A calibração fica marcada com "padrao": "calibrar"
+    no chat volta a calcular um valor próprio.
+    """
+    _atualizar_perfil(
+        email,
+        sono={"dormir": f"{_PADRAO_DORMIR:%H:%M}", "acordar": f"{_PADRAO_ACORDAR:%H:%M}"},
+        min_free_slot_minutes=_PADRAO_MIN_FREE_SLOT,
+        calibracao={"minutos_por_story_point": _PADRAO_MINUTOS_SP, "respostas": None, "padrao": True},
+    )
+
+
+@router.post("/perfil/restaurar")
+def restaurar(corpo: RestaurarRequest) -> dict[str, Any]:
+    """Volta sono (22h-6h), hora livre (30 min) e story point (60 min) ao padrão."""
+    conta = _conta(corpo.email)
+    restaurar_padroes(conta)
     if conta == _email_ativo or _email_ativo is None:
         ativar_conta(conta)
     return _resumo(conta)
