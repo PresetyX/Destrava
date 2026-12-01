@@ -48,6 +48,8 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
   const isError = message.status === "error";
   const actions = message.calendarActions ?? [];
   const openAgenda = useUiStore((state) => state.openAgenda);
+  const isGenerating = useChatStore((state) => state.isGenerating);
+  const setTaskDependencies = useChatStore((state) => state.setTaskDependencies);
 
   return (
     <motion.li
@@ -109,7 +111,15 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
 
         {message.projectPlan && (
           <div className="mt-4">
-            <ProjectPlanCard plan={message.projectPlan} />
+            <ProjectPlanCard
+              plan={message.projectPlan}
+              // Editable only while the plan waits for Sim or Não (afterwards it is a record).
+              onDependenciesChange={
+                message.confirmation === "pending" && message.status === "done" && !isGenerating
+                  ? (step, dependsOn) => setTaskDependencies(message.id, step, dependsOn)
+                  : undefined
+              }
+            />
           </div>
         )}
 

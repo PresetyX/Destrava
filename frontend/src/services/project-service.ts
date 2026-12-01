@@ -8,7 +8,7 @@
  *   POST /projetos/agendar    -> deadline class + calendar preview (nothing created yet).
  *   POST /projetos/agendar/confirmar -> creates the previewed events.
  */
-import type { ModelId, ProjectPlan, ProjectTask } from "@/lib/types";
+import { type ModelId, type ProjectPlan, type ProjectTask, taskDependencies } from "@/lib/types";
 import type { EventDto } from "./contracts";
 import { ApiError, request } from "./http";
 
@@ -18,7 +18,10 @@ export interface ProjectTaskDto {
   objetivo: string;
   entregaveis: string;
   demonstracao: string;
-  dependencia: number;
+  /** Steps that must be done first ([] = none). The scheduler places the steps in free order. */
+  dependencias?: number[];
+  /** Older backends: a single step (0 = none). */
+  dependencia?: number;
   story_points: number;
   /** story_points x the user's minutes per story point (calibration, POST /calibracao). */
   tempo_estimado_minutos?: number;
@@ -39,13 +42,19 @@ export interface ProjectPlanDto {
 export const NOT_UNDERSTOOD = "NotUnderstood";
 
 export function toProjectTask(dto: ProjectTaskDto): ProjectTask {
+  const dependsOn = Array.isArray(dto.dependencias)
+    ? [...dto.dependencias].sort((a, b) => a - b)
+    : dto.dependencia
+      ? [dto.dependencia]
+      : [];
   return {
     step: dto.etapa,
     title: dto.titulo,
     goal: dto.objetivo,
     deliverables: dto.entregaveis,
     demo: dto.demonstracao,
-    dependsOn: dto.dependencia,
+    dependsOn,
+    suggestedDependsOn: dependsOn,
     storyPoints: dto.story_points,
     estimatedMinutes: dto.tempo_estimado_minutos,
   };
@@ -58,7 +67,7 @@ export function toTaskDto(task: ProjectTask): ProjectTaskDto {
     objetivo: task.goal,
     entregaveis: task.deliverables,
     demonstracao: task.demo,
-    dependencia: task.dependsOn,
+    dependencias: taskDependencies(task),
     story_points: task.storyPoints,
     ...(task.estimatedMinutes ? { tempo_estimado_minutos: task.estimatedMinutes } : {}),
   };

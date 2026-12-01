@@ -5,7 +5,7 @@ import { createId } from "@/lib/format";
 import { DEFAULT_MODEL_ID } from "@/lib/models";
 import type { ChatMessage, ModelId } from "@/lib/types";
 import { ApiError, isAbortError, request } from "@/services/http";
-import { resetProjectPlanner } from "@/services/project-planner";
+import { resetProjectPlanner, updatePendingDependencies } from "@/services/project-planner";
 import {
   type InferenceChunk,
   type InferenceMessage,
@@ -29,6 +29,8 @@ interface ChatState {
   sendMessage: (text: string) => Promise<void>;
   /** A click on Sim or Não below the assistant message that asked the question. */
   answerConfirmation: (messageId: string, confirmed: boolean) => Promise<void>;
+  /** The user edited "Depende de" on a plan card that still waits for Sim or Não. */
+  setTaskDependencies: (messageId: string, step: number, dependsOn: number[]) => void;
   stopGenerating: () => void;
   resetConversation: () => void;
   /** Opens the chat with the first-run questions (sleep, free time, calibration) when the profile lacks them. */
@@ -182,6 +184,14 @@ export const useChatStore = create<ChatState>()(
           );
           // The request failed: bring the buttons back so the student can try again.
           if (!delivered) patchMessage(messageId, () => ({ confirmation: "pending" }));
+        },
+
+        setTaskDependencies(messageId, step, dependsOn) {
+          const message = get().messages.find((item) => item.id === messageId);
+          if (get().isGenerating || message?.confirmation !== "pending" || !message.projectPlan) return;
+          // The planner keeps the plan that "Sim" sends; the message keeps what the card shows.
+          const plan = updatePendingDependencies(step, dependsOn);
+          if (plan) patchMessage(messageId, () => ({ projectPlan: plan }));
         },
 
         stopGenerating() {

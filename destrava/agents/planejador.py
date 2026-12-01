@@ -5,6 +5,7 @@ from datetime import date
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from destrava.core.dependencias import com_lista_de_dependencias
 from destrava.core.intencao import normalizar, pede_projeto
 from destrava.core.llm_client import ErroLLM, perguntar
 from destrava.prompts.planejador import PROMPT_PLANEJADOR
@@ -24,7 +25,9 @@ class Tarefa(BaseModel):
     entregaveis: str = Field(min_length=1)
     demonstracao: str = Field(min_length=1)
     # A etapa de uma tarefa anterior, ou 0 quando a tarefa não depende de nenhuma.
-    # Que ela aponte para uma etapa anterior é conferido no agente.
+    # Que ela aponte para uma etapa anterior é conferido no agente. É o palpite
+    # da LLM: a saída do agente o converte em "dependencias" (lista), que o
+    # usuário pode editar antes de agendar (core/dependencias.py).
     dependencia: int = Field(ge=0)
     # O esforço estimado da tarefa, em story points.
     story_points: int = Field(ge=1)
@@ -216,7 +219,10 @@ class AgentePlanejador:
                 novo = None
             if novo and len(problemas_do_plano(novo["tarefas"], projeto)) < len(problemas):
                 plano = novo
-        return {"tarefas": fundir_configuracao(plano["tarefas"])}
+        # A LLM dá uma dependência por etapa ("dependencia"); daqui em diante o
+        # plano usa a lista "dependencias", que o usuário pode editar no card.
+        tarefas = fundir_configuracao(plano["tarefas"])
+        return {"tarefas": [com_lista_de_dependencias(tarefa) for tarefa in tarefas]}
 
     def _validar(self, resposta: str) -> dict:
         """Converte a resposta da LLM em um plano que cumpre o contrato.

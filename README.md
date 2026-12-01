@@ -45,7 +45,7 @@ O sistema tem três partes:
 | Criar | Pronto: recebe título, início e fim em JSON e cria o evento |
 | Editar | Pronto: recebe o ID do evento e os campos que mudam, em JSON (sem LLM) |
 | Excluir | Pronto: recebe o ID do evento em JSON e exclui (a confirmação vem antes, no chat ou no painel) |
-| Supervisor | Pronto: consulta horários livres, eventos e conflitos; cria, edita e exclui eventos pelo chat com confirmação por botões; classifica prazos e agenda planos de projeto com encaixe Pomodoro ([`docs/supervisor.md`](docs/supervisor.md)) |
+| Supervisor | Pronto: consulta horários livres, eventos e conflitos; cria, edita e exclui eventos pelo chat com confirmação por botões; classifica prazos e agenda planos de projeto com encaixe Pomodoro em ordem livre (o usuário marca no card de quais etapas cada uma depende) ([`docs/supervisor.md`](docs/supervisor.md)) |
 | Planejador | Pronto: transforma a descrição de um projeto em etapas com story points, usando o RAG ([`docs/planejador.md`](docs/planejador.md)) |
 | RAG (Supervisor e Planejador) | Pronto, com LangChain (chunking, embeddings, Chroma, BM25, prompt e geração). A base do Planejador tem 15 documentos; a do Supervisor ainda está vazia ([`docs/rag.md`](docs/rag.md)) |
 | Story points | Pronto: BGE-M3 + MLP treinada (`modelos/rede_neural.pt`), rodando local ou no servidor de IA |

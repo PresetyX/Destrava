@@ -19,7 +19,7 @@ horário de config.FUSO. O formato completo está em docs/contrato.md.
                            (AAAA-MM-DD; Enter usa daqui a 14 dias)
                   saída:   {"tarefas": [{"etapa", "titulo", "objetivo",
                                          "entregaveis", "demonstracao",
-                                         "dependencia", "story_points"}]}
+                                         "dependencias", "story_points"}]}
                   Só o plano, em JSON, com os story points do LLM.
 
     4 projeto     O mesmo fluxo do chat web: Planejador + story points da rede
@@ -61,6 +61,7 @@ from destrava.agents.planejador import (
 )
 from destrava.agents.supervisor import AgenteSupervisor
 from destrava.core import config
+from destrava.core.dependencias import dependencias_da_tarefa
 from destrava.core.intencao import classificar_confirmacao
 from destrava.core.pomodoro import minutos_de_trabalho
 from destrava.tools.criar import AgenteCriar
@@ -289,8 +290,8 @@ def _mostrar_plano(tarefas: list[dict]) -> None:
     total = sum(t.get("tempo_estimado_minutos", 0) for t in tarefas)
     print(f"\nPlano com {len(tarefas)} etapas (~{_duracao(total)} de trabalho):\n")
     for tarefa in tarefas:
-        dependencia = tarefa.get("dependencia")
-        depende = f", depende da {dependencia}" if dependencia else ""
+        dependencias = dependencias_da_tarefa(tarefa) or []
+        depende = f", depende de {', '.join(map(str, dependencias))}" if dependencias else ""
         print(
             f"  {tarefa['etapa']}. {tarefa['titulo']} "
             f"[{tarefa['story_points']} SP, ~{_duracao(tarefa['tempo_estimado_minutos'])}{depende}]"

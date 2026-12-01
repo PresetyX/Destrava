@@ -1,15 +1,43 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, Flag, ListChecks } from "lucide-react";
+import { ChevronDown, Flag, ListChecks, RotateCcw } from "lucide-react";
 import { useId, useState } from "react";
 import { formatShortDate } from "@/lib/format";
-import type { ProjectPlan, ProjectTask } from "@/lib/types";
+import { type ProjectPlan, type ProjectTask, taskDependencies } from "@/lib/types";
 
-/** Inline card for a project plan returned by the backend planner. */
-export function ProjectPlanCard({ plan }: { plan: ProjectPlan }) {
+type OnDependenciesChange = (step: number, dependsOn: number[]) => void;
+
+const sameSteps = (a: number[], b: number[]) => a.length === b.length && a.every((step, i) => step === b[i]);
+
+/**
+ * Inline card for a project plan returned by the backend planner.
+ *
+ * While the plan waits for "Sim" (`onDependenciesChange` given), each step shows a
+ * "Depende de" row with one button per earlier step, pre-selected with the planner's
+ * guess. Steps without dependencies can be scheduled in any order.
+ */
+export function ProjectPlanCard({
+  plan,
+  onDependenciesChange,
+}: {
+  plan: ProjectPlan;
+  onDependenciesChange?: OnDependenciesChange;
+}) {
   const total = plan.tasks.reduce((sum, task) => sum + task.storyPoints, 0);
   const max = Math.max(...plan.tasks.map((task) => task.storyPoints), 1);
+  const editable = Boolean(onDependenciesChange);
+  const edited = plan.tasks.some(
+    (task) => task.suggestedDependsOn && !sameSteps(taskDependencies(task), task.suggestedDependsOn),
+  );
+
+  function restoreSuggestion() {
+    for (const task of plan.tasks) {
+      if (task.suggestedDependsOn && !sameSteps(taskDependencies(task), task.suggestedDependsOn)) {
+        onDependenciesChange?.(task.step, task.suggestedDependsOn);
+      }
+    }
+  }
 
   return (
     <motion.article
@@ -43,18 +71,59 @@ export function ProjectPlanCard({ plan }: { plan: ProjectPlan }) {
           <p className="text-[0.68rem] text-muted">story points</p>
         </div>
       </header>
+      {editable && (
+        <div className="flex items-start gap-3 border-b border-purple-500/10 py-2.5 pr-4 pl-5 text-xs text-slate-400">
+          <p className="flex-1">
+            Marque de quais etapas cada uma depende. As que não dependem de outra podem ser feitas em
+            qualquer ordem, e eu encaixo onde couber na agenda.
+          </p>
+          {edited && (
+            <button
+              type="button"
+              onClick={restoreSuggestion}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-violet-300 transition hover:bg-violet-600/15 hover:text-violet-100"
+            >
+              <RotateCcw className="size-3" aria-hidden="true" />
+              Sugestão da IA
+            </button>
+          )}
+        </div>
+      )}
       <ol className="divide-y divide-purple-500/10">
         {plan.tasks.map((task) => (
-          <TaskRow key={task.step} task={task} max={max} />
+          <TaskRow
+            key={task.step}
+            task={task}
+            max={max}
+            earlier={plan.tasks.filter((other) => other.step < task.step)}
+            onDependenciesChange={onDependenciesChange}
+          />
         ))}
       </ol>
     </motion.article>
   );
 }
 
-function TaskRow({ task, max }: { task: ProjectTask; max: number }) {
+function TaskRow({
+  task,
+  max,
+  earlier,
+  onDependenciesChange,
+}: {
+  task: ProjectTask;
+  max: number;
+  earlier: ProjectTask[];
+  onDependenciesChange?: OnDependenciesChange;
+}) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
+  const dependsOn = taskDependencies(task);
+  const titleOf = (step: number) => earlier.find((other) => other.step === step)?.title;
+
+  function toggle(step: number) {
+    const next = dependsOn.includes(step) ? dependsOn.filter((s) => s !== step) : [...dependsOn, step];
+    onDependenciesChange?.(task.step, next.sort((a, b) => a - b));
+  }
 
   return (
     <li>
@@ -85,6 +154,40 @@ function TaskRow({ task, max }: { task: ProjectTask; max: number }) {
           aria-hidden="true"
         />
       </button>
+
+      {onDependenciesChange && (
+        <div className="flex flex-wrap items-center gap-1.5 pr-4 pb-2.5 pl-14 text-xs">
+          <span className="mr-0.5 text-slate-400">Depende de:</span>
+          {earlier.length === 0 ? (
+            <span className="text-slate-500">nenhuma etapa (é a primeira)</span>
+          ) : (
+            <div role="group" aria-label={`Etapas de que a etapa ${task.step} depende`} className="contents">
+              {earlier.map((other) => {
+                const selected = dependsOn.includes(other.step);
+                return (
+                  <button
+                    key={other.step}
+                    type="button"
+                    aria-pressed={selected}
+                    aria-label={`Etapa ${other.step}: ${other.title}`}
+                    title={other.title}
+                    onClick={() => toggle(other.step)}
+                    className={`grid size-6 place-items-center rounded-md border text-[0.7rem] font-semibold tabular-nums transition ${
+                      selected
+                        ? "border-violet-400/70 bg-violet-600/40 text-white"
+                        : "border-white/10 bg-white/5 text-slate-400 hover:border-violet-400/40 hover:text-slate-200"
+                    }`}
+                  >
+                    {other.step}
+                  </button>
+                );
+              })}
+              {dependsOn.length === 0 && <span className="ml-1 text-emerald-300/80">pode ser feita em qualquer ordem</span>}
+            </div>
+          )}
+        </div>
+      )}
+
       <AnimatePresence initial={false}>
         {open && (
           <motion.dl
@@ -98,10 +201,16 @@ function TaskRow({ task, max }: { task: ProjectTask; max: number }) {
             <Detail label="Objetivo" value={task.goal} />
             <Detail label="Entregáveis" value={task.deliverables} />
             <Detail label="Demonstração" value={task.demo} />
-            <Detail
-              label="Depende de"
-              value={task.dependsOn > 0 ? `Etapa ${task.dependsOn}` : "Nenhuma etapa: pode começar já"}
-            />
+            {!onDependenciesChange && (
+              <Detail
+                label="Depende de"
+                value={
+                  dependsOn.length > 0
+                    ? dependsOn.map((step) => `Etapa ${step}${titleOf(step) ? ` (${titleOf(step)})` : ""}`).join(", ")
+                    : "Nenhuma etapa: pode ser feita em qualquer ordem"
+                }
+              />
+            )}
           </motion.dl>
         )}
       </AnimatePresence>

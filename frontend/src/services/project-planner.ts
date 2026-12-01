@@ -55,6 +55,22 @@ const SINGLE_ITEM = /\b(evento|compromisso|reuniao|lembrete|consulta)\b/;
 /** Calendar questions keep going to the Supervisor ("quais meus horários livres?"). */
 const CALENDAR = /\b(agenda|horarios?|livres?|ocupad\w*)\b/;
 
+/**
+ * The user changed the dependencies of a step on the plan card (before "Sim").
+ * Returns the updated plan, or null when this plan is no longer waiting to be scheduled.
+ */
+export function updatePendingDependencies(step: number, dependsOn: number[]): ProjectPlan | null {
+  if (!pendingSchedule || awaitingConfirm) return null;
+  const plan: ProjectPlan = {
+    ...pendingSchedule.plan,
+    tasks: pendingSchedule.plan.tasks.map((task) =>
+      task.step === step ? { ...task, dependsOn: [...dependsOn].sort((a, b) => a - b) } : task,
+    ),
+  };
+  pendingSchedule = { ...pendingSchedule, plan };
+  return plan;
+}
+
 /** True while a plan or a calendar preview waits for Sim or Não. */
 export function awaitingProjectAnswer(): boolean {
   return awaitingConfirm || pendingSchedule !== null;

@@ -19,6 +19,7 @@ from destrava.core.llm_client import ErroLLM, extrair_json, perguntar
 from destrava.core.models import PedidoCriacao, PedidoVisualizacao
 from destrava.core.horario import tem_numero_negativo
 from destrava.core.prazo import interpretar_prazo
+from destrava.core.dependencias import com_lista_de_dependencias, validar_dependencias
 from destrava.core.encaixe_pomodoro import encaixar_tarefas_pomodoro, SemEspacoPomodoro, calcular_deficit_minimo, periodo_acordado
 from destrava.prompts.supervisor import PROMPT_SUPERVISOR
 
@@ -38,6 +39,9 @@ class TarefaPlanejador(BaseModel):
     objetivo: str | None = None
     entregaveis: str | None = None
     demonstracao: str | None = None
+    # Etapas que precisam terminar antes desta (o usuário edita no card do plano).
+    dependencias: list[int] | None = None
+    # Formato antigo (uma etapa, 0 = nenhuma): convertido para "dependencias".
     dependencia: int | None = None
     story_points: int | None = None
     # Devolvido pelo POST /projetos (story_points x 60); o encaixe recalcula.
@@ -358,6 +362,10 @@ class AgenteSupervisor:
             if any(not tarefa.titulo.strip() for tarefa in tarefas):
                 raise ValueError("Existe uma tarefa com título vazio.")
 
+            tarefas = [com_lista_de_dependencias(tarefa.model_dump(exclude_none=True)) for tarefa in tarefas]
+            # Só etapas anteriores: o encaixe nunca espera por uma etapa que vem depois.
+            validar_dependencias(tarefas)
+
         except (ValidationError, ValueError, TypeError) as erro:
             return {
                 "status": "erro",
@@ -378,7 +386,7 @@ class AgenteSupervisor:
             "mensagem": f"Recebi {len(tarefas)} tarefas do Planejador.",
             "dados": {
                 "prazo": prazo,
-                "tarefas": [tarefa.model_dump(exclude_none=True) for tarefa in tarefas]
+                "tarefas": tarefas
             }
         }
 

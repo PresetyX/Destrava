@@ -83,7 +83,13 @@ def test_plano_valido(monkeypatch):
 
     plano, rag = executar(monkeypatch, resposta)
 
-    assert plano == resposta
+    # O palpite da LLM ("dependencia", uma etapa) sai como a lista editável "dependencias".
+    esperado = [
+        {**{k: v for k, v in t.items() if k != "dependencia"}, "dependencias": [] if t["dependencia"] == 0 else [t["dependencia"]]}
+        for t in resposta["tarefas"]
+    ]
+    assert plano == {"tarefas": esperado}
+    assert [t["dependencias"] for t in plano["tarefas"]] == [[], [1]]
     assert "Uma API de alunos." in rag.prompt
 
 

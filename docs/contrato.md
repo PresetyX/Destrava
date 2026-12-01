@@ -239,7 +239,7 @@ Entrada inválida levanta `ValueError`.
       "objetivo": "O paciente escolhe dia e horário e a consulta fica registrada.",
       "entregaveis": "tela de agendamento, rota POST /consultas, tabela de consultas",
       "demonstracao": "agendar uma consulta às 10h e ver a mensagem de horário ocupado ao repetir",
-      "dependencia": 0,
+      "dependencias": [],
       "story_points": 5
     }
   ]
@@ -250,14 +250,14 @@ Entrada inválida levanta `ValueError`.
 |---|---|---|
 | `etapa` | inteiro | Sequência 1..N, sem saltos, repetições ou troca de ordem |
 | `titulo`, `objetivo`, `entregaveis`, `demonstracao` | texto | Não vazios nem só com espaços |
-| `dependencia` | inteiro | `0` (nenhuma) ou a etapa de uma tarefa **anterior** (impede ciclos) |
+| `dependencias` | lista de inteiros | Etapas que precisam terminar antes desta (`[]` = nenhuma). Vem do palpite do LLM (seção 2.3) e o usuário pode editar no card do plano antes de agendar |
 | `story_points` | inteiro ≥ 1 | Estimativa do LLM. Na API, é **substituída** pela rede neural (seção 4) |
 
 Pelo menos uma tarefa. Campos extras são rejeitados (`extra="forbid"`, `strict=True`).
 
 ### 2.3 Resposta esperada do LLM
 
-O esquema vai ao Ollama como `format`: a resposta é um `Plano` (`{"tarefas": [...]}`) **ou** `{"nao_entendi": true}`. Blocos ```` ```json ```` em volta da resposta são removidos antes da validação.
+O esquema vai ao Ollama como `format`: a resposta é um `Plano` (`{"tarefas": [...]}`) **ou** `{"nao_entendi": true}`. No esquema do LLM a dependência ainda é **um número**, `dependencia` (`0` = nenhuma, ou a etapa de uma tarefa **anterior**, o que impede ciclos): é o palpite inicial. Depois de validado, o agente o converte em `dependencias` (`0` → `[]`, `n` → `[n]`; `core/dependencias.py`). Blocos ```` ```json ```` em volta da resposta são removidos antes da validação.
 
 ### 2.4 Pós-processamento em código
 
@@ -356,9 +356,13 @@ Regras do Supervisor para criar (além das do Criar): o horário precisa estar f
 |---|---|---|
 | `etapa` | Sim | Inteiro ≥ 0 (aceita 0, diferente do Planejador) |
 | `titulo` | Sim | Texto não vazio |
-| `objetivo`, `entregaveis`, `demonstracao`, `dependencia`, `story_points`, `tempo_estimado_minutos` | Não | Entram na descrição do evento; `story_points` define o tempo |
+| `dependencias` | Não | Lista de etapas **anteriores** que existem no plano (senão: `status: "erro"`). `[]` = pode entrar em qualquer ordem |
+| `dependencia` | Não | Formato antigo (uma etapa, `0` = nenhuma), convertido em `dependencias`. Se as duas vierem, vale `dependencias` |
+| `objetivo`, `entregaveis`, `demonstracao`, `story_points`, `tempo_estimado_minutos` | Não | Entram na descrição do evento; `story_points` define o tempo |
 
 Campos extras são rejeitados. O prazo não pode ter passado.
+
+**Encaixe em ordem livre** (`encaixar_tarefas_pomodoro`): as janelas livres são percorridas em ordem cronológica. Uma etapa só começa depois que **todas** as suas dependências terminaram (a última parte delas). Em cada brecha, entre as etapas liberadas, vale a ordem original e entra a primeira que **cabe inteira**; se nenhuma cabe, a primeira liberada ocupa o que der e continua na próxima brecha. Cada etapa usa uma janela no máximo uma vez (o Pomodoro não reinicia para pular pausas). Tarefa **sem** nenhum campo de dependência depende da anterior: planos antigos continuam em fila. Os eventos da prévia saem em ordem cronológica.
 
 **Prévia** (`preparar_agendamento`), com `status: "confirmacao"`:
 
@@ -429,7 +433,7 @@ Entrada: `{"texto": "...", "prazo"?: "AAAA-MM-DD", "modelo"?: "<id do seletor>"}
   "prazo": "2026-12-20",
   "tarefas": [
     {"etapa": 1, "titulo": "...", "objetivo": "...", "entregaveis": "...", "demonstracao": "...",
-     "dependencia": 0, "story_points": 5, "tempo_estimado_minutos": 300}
+     "dependencias": [], "story_points": 5, "tempo_estimado_minutos": 300}
   ]
 }
 ```

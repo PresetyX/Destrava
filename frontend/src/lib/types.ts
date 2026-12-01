@@ -72,12 +72,26 @@ export interface ProjectTask {
   goal: string;
   deliverables: string;
   demo: string;
-  /** Step this one depends on; 0 when it can start right away. */
-  dependsOn: number;
+  /**
+   * Steps that must be done before this one starts ([] = can start right away, in any order).
+   * Starts as the planner's guess; the user edits it on the plan card before scheduling.
+   * Plans saved before this was a list hold a single number (0 = none): read it with
+   * taskDependencies().
+   */
+  dependsOn: number[];
+  /** The planner's (LLM) guess, kept so the card can go back to it. */
+  suggestedDependsOn?: number[];
   /** Effort estimated by the backend neural network. */
   storyPoints: number;
   /** Work time: story points x the user's calibrated minutes per story point (60 by default). */
   estimatedMinutes?: number;
+}
+
+/** Dependencies of a task as a sorted list, also for plans saved with a single number. */
+export function taskDependencies(task: ProjectTask): number[] {
+  const value = task.dependsOn as number[] | number | undefined;
+  if (Array.isArray(value)) return [...value].sort((a, b) => a - b);
+  return typeof value === "number" && value > 0 ? [value] : [];
 }
 
 export interface ProjectPlan {

@@ -11,7 +11,7 @@ import backend.chat as chat
 import backend.main as main
 from backend.database import buscar_storypoints_evento
 from destrava.agents.supervisor import AgenteSupervisor
-from destrava.core import config
+from destrava.core import config, pomodoro
 
 TAREFAS = [
     {"etapa": 1, "titulo": "Login", "objetivo": "x", "entregaveis": "y", "demonstracao": "z", "dependencia": 0, "story_points": 5},
@@ -97,4 +97,58 @@ def test_cancelar_nao_cria_nada():
     cliente.post("/projetos/agendar", json={"prazo": _prazo(), "tarefas": TAREFAS})
     resultado = cliente.post("/projetos/agendar/confirmar", json={"confirmado": False}).json()
     assert resultado["status"] == "cancelado"
+    assert criador.criados == []
+
+
+def _tarefas_editadas(dependencias_cadastro):
+    """Como o frontend envia depois do card: "dependencias" (lista) no lugar de "dependencia"."""
+    return [
+        {"etapa": 1, "titulo": "Login", "objetivo": "x", "entregaveis": "y", "demonstracao": "z",
+         "dependencias": [], "story_points": 5},
+        {"etapa": 2, "titulo": "Cadastro", "objetivo": "x", "entregaveis": "y", "demonstracao": "z",
+         "dependencias": dependencias_cadastro, "story_points": 1},
+    ]
+
+
+def _titulos_da_previa(cliente, tarefas):
+    # Brecha curta às 8h (só o Cadastro, de 20 min, cabe inteiro) e uma longa às 10h.
+    previa = cliente.post("/projetos/agendar", json={"prazo": _prazo(), "tarefas": tarefas}).json()
+    assert previa["status"] == "confirmacao", previa
+    return [evento["titulo"].removeprefix("[Destrava] ").removesuffix(" (Pomodoro)") for evento in previa["dados"]["eventos"]]
+
+
+def _livres_com_brecha_curta():
+    return [
+        {"inicio": _amanha(8), "fim": _amanha(9), "duracao_minutos": 60},
+        {"inicio": _amanha(10), "fim": _amanha(18), "duracao_minutos": 480},
+    ]
+
+
+def test_dependencias_editadas_liberam_ordem_livre(monkeypatch):
+    monkeypatch.setattr(pomodoro, "MINUTOS_POR_STORY_POINT", 20)
+    cliente, _ = _cliente(_livres_com_brecha_curta())
+
+    # Sem dependência, o Cadastro (cabe inteiro) entra primeiro na brecha das 8h;
+    # o Login, que não cabe inteiro, aproveita a sobra e continua às 10h.
+    assert _titulos_da_previa(cliente, _tarefas_editadas([])) == ["Cadastro", "Login - Parte 1/2", "Login - Parte 2/2"]
+
+
+def test_dependencia_marcada_mantem_a_ordem(monkeypatch):
+    monkeypatch.setattr(pomodoro, "MINUTOS_POR_STORY_POINT", 20)
+    cliente, _ = _cliente(_livres_com_brecha_curta())
+
+    titulos = _titulos_da_previa(cliente, _tarefas_editadas([1]))
+    assert titulos[-1] == "Cadastro"
+    assert all(titulo.startswith("Login") for titulo in titulos[:-1])
+
+
+def test_dependencia_de_etapa_posterior_e_recusada_na_rota():
+    cliente, criador = _cliente(_livres_com_brecha_curta())
+    tarefas = _tarefas_editadas([])
+    tarefas[0]["dependencias"] = [2]
+
+    resposta = cliente.post("/projetos/agendar", json={"prazo": _prazo(), "tarefas": tarefas}).json()
+
+    assert resposta["status"] == "erro"
+    assert "não é anterior" in resposta["mensagem"]
     assert criador.criados == []

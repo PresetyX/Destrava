@@ -42,7 +42,7 @@ O prazo é lido do texto do pedido por `destrava/core/prazo.py` (`interpretar_pr
 Fluxo de `preparar_agendamento` e `confirmar_agendamento`:
 
 1. Consulta os horários livres até o prazo (agente Visualizar) e respeita o sono da conta (`config.HORARIO_DORMIR` e `HORARIO_ACORDAR`, ou o que a conta definiu no onboarding).
-2. `core/encaixe_pomodoro.py` encaixa **todas** as tarefas nos horários livres, sem criar nada. Cada tarefa vale `story_points × MINUTOS_POR_STORY_POINT` de trabalho (60 min por padrão, ou o tempo calibrado da conta). Sempre sobram pelo menos **2 h livres por dia** (`config.MINIMO_LIVRE_DIA`).
+2. `core/encaixe_pomodoro.py` encaixa **todas** as tarefas nos horários livres, sem criar nada. Cada tarefa vale `story_points × MINUTOS_POR_STORY_POINT` de trabalho (60 min por padrão, ou o tempo calibrado da conta). Sempre sobram pelo menos **2 h livres por dia** (`config.MINIMO_LIVRE_DIA`). O encaixe é em **ordem livre**: uma etapa só começa quando todas as suas `dependencias` terminaram, e em cada brecha entra, entre as liberadas e na ordem do plano, a primeira que cabe inteira (detalhes em [`contrato.md`](contrato.md), seção 3.5). Tarefas sem nenhum campo de dependência ficam em fila, como antes.
 3. Classificação do prazo:
 
 | `classificacao` | Quando | Resultado |
@@ -53,12 +53,12 @@ Fluxo de `preparar_agendamento` e `confirmar_agendamento`:
 
 4. A prévia fica em `cronograma_pendente`. Só o "sim" (`confirmar_agendamento(True)`) cria os eventos: antes de criar o primeiro, o Supervisor confere de novo se **todos** os horários continuam livres, e confere outra vez antes de cada criação. Se algo falhar no meio (horário ocupado, erro do Google ou horário gravado diferente do pedido), a resposta é `parcial` com os eventos já criados. "Não" descarta a prévia. Um segundo "sim" não repete a criação.
 
-As tarefas recebidas são validadas por `TarefaPlanejador`: só `etapa` (inteiro ≥ 0) e `titulo` são obrigatórios; `objetivo`, `entregaveis`, `demonstracao`, `dependencia`, `story_points` e `tempo_estimado_minutos` entram na descrição do evento. Campos extras são recusados.
+As tarefas recebidas são validadas por `TarefaPlanejador`: só `etapa` (inteiro ≥ 0) e `titulo` são obrigatórios; `objetivo`, `entregaveis`, `demonstracao`, `dependencias` (lista de etapas anteriores; o formato antigo `dependencia` é convertido), `story_points` e `tempo_estimado_minutos` entram na descrição do evento. Uma dependência de etapa posterior ou inexistente devolve `status: "erro"`. Campos extras são recusados.
 
 ## Dependências
 
 - `tools/visualizar.py`, `tools/criar.py`, `tools/editar.py`, `tools/excluir.py`, `agents/planejador.py` (`PedidoNaoEntendido`).
-- `core/llm_client.py` (`perguntar`, `extrair_json`), `core/prazo.py`, `core/encaixe_pomodoro.py`, `core/pomodoro.py`, `core/config.py`.
+- `core/llm_client.py` (`perguntar`, `extrair_json`), `core/prazo.py`, `core/encaixe_pomodoro.py`, `core/dependencias.py`, `core/pomodoro.py`, `core/config.py`.
 - Quem chama: `backend/chat.py` ([`api.md`](api.md)).
 
 ## Como testar
