@@ -1,11 +1,12 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarCheck2, Clock, Gauge, LogOut, Moon, RotateCcw } from "lucide-react";
+import { CalendarCheck2, Clock, Gauge, LogOut, Moon, RotateCcw, Sparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
+import { FeaturesModal } from "./features-modal";
 import { useDismiss } from "@/hooks/use-dismiss";
 import { getInitials } from "@/lib/format";
 import type { User } from "@/lib/types";
@@ -77,6 +78,7 @@ export function UserMenu({ user }: { user: User }) {
   const signOut = useAuthStore((state) => state.signOut);
   const [open, setOpen] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(false);
+  const [showFeatures, setShowFeatures] = useState(false);
   const [restoring, setRestoring] = useState(false);
   // The options type into the chat: wait while a reply streams or a Sim/Não question is open.
   const chatBusy = useChatStore((state) => state.isGenerating || selectAwaitingAnswer(state));
@@ -157,6 +159,15 @@ export function UserMenu({ user }: { user: User }) {
               <CalendarCheck2 className="size-3.5 shrink-0" aria-hidden="true" />
               Google Agenda conectado (leitura e escrita)
             </p>
+            <MenuItem
+              icon={<Sparkles className="size-4 text-violet-300" aria-hidden="true" />}
+              onClick={() => {
+                setOpen(false);
+                setShowFeatures(true);
+              }}
+            >
+              Funcionalidades
+            </MenuItem>
             <p className="px-3 pt-1.5 pb-1 text-[0.68rem] font-medium tracking-wide text-muted uppercase">
               Preferências
             </p>
@@ -186,6 +197,8 @@ export function UserMenu({ user }: { user: User }) {
           </motion.div>
         )}
       </AnimatePresence>
+
+      <FeaturesModal open={showFeatures} onClose={() => setShowFeatures(false)} />
 
       <Modal
         open={confirmRestore}
