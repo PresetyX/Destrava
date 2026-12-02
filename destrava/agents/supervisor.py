@@ -1063,8 +1063,8 @@ class AgenteSupervisor:
             "planejar": ("Isso é um pedido de projeto: quem cuida dele é o Planejador, que divide "
                          "o projeto em etapas e encaixa na sua agenda. Descreva o que o software "
                          "faz, as funcionalidades e, se tiver, o prazo."),
-            "fora_escopo": ("Não entendi. Você quer criar um evento, visualizar sua agenda "
-                            "ou planejar um projeto? Pode me dizer que eu faço!"),
+            "fora_escopo": ("Não entendi. Você quer visualizar sua agenda, criar, editar ou "
+                            "excluir um evento, ou planejar um projeto? Pode me dizer que eu faço!"),
         }
         return {"status": "indisponivel", "acao": acao,
                 "mensagem": mensagens.get(acao, "Essa funcionalidade ainda não está disponível.")}

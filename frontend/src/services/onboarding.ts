@@ -83,6 +83,21 @@ const askFreeSlotText = () =>
     : "Para manter o valor atual, responda **pular**.");
 /** Quick answers for askFreeSlotText(); each one is read by POST /perfil/interpretar like typed text. */
 const FREE_SLOT_OPTIONS = ["15 min", "30 min", "45 min", "1 hora"];
+/** End of the first-run questions: everything the chat does, not only planning. */
+const WHAT_I_DO = [
+  "Tudo pronto! Pelo chat eu consigo:",
+  "- **Planejar** um projeto até o prazo. Conte onde ele roda, as funcionalidades e as tecnologias: " +
+    '"Quero criar um app de receitas para celular em React Native, com backend em Node.js e banco PostgreSQL: cadastro e login, busca de receitas por ingrediente, favoritos e lista de compras. Prazo de 3 semanas."',
+  "- **Visualizar** sua agenda e seus horários livres: \"Quais horários livres eu tenho amanhã?\"",
+  "- **Agendar** compromissos (com dia e horário de início e fim): \"Marque estudar cálculo amanhã das 14h às 16h\"",
+  "- **Editar** ou **excluir** eventos: \"Mude a reunião de sexta para das 16h às 17h\"",
+  "",
+  "Para ver tudo o que eu faço, abra o menu da sua conta (sua foto, no canto superior direito) e clique em **Funcionalidades**.",
+].join("\n");
+
+/** After a reconfiguration ("calibrar"): back to whatever the user was doing. */
+const BACK_TO_WORK = "Já pode voltar a planejar projetos ou ver, agendar, editar e excluir eventos pelo chat.";
+
 /** Button that skips a calibration question; read like the typed word (SKIP). */
 const SKIP_LABEL = "Pular";
 
@@ -383,8 +398,7 @@ async function* answerCalibration(
   if (STOP.test(t)) {
     step = null;
     yield* say(
-      `Tudo bem! ${await keptCalibration(signal)} Quando quiser, escreva **calibrar**. ` +
-        "Já pode me pedir um projeto ou perguntar pela sua agenda.",
+      `Tudo bem! ${await keptCalibration(signal)} Quando quiser, escreva **calibrar**. ${BACK_TO_WORK}`,
     );
     return;
   }
@@ -429,10 +443,10 @@ async function* answerCalibration(
   }
   needsCalibration = false;
   const profile = await profileService.get(email!, signal);
-  yield* say(
+  const calibrated =
     `Calibrado! Para você, cada story point vale cerca de **${profile.minutos_por_story_point} min** de trabalho. ` +
-      "Vou usar isso para estimar e encaixar suas tarefas na agenda. Já pode me pedir seu primeiro projeto!",
-  );
+    "Vou usar isso para estimar e encaixar suas tarefas na agenda.";
+  yield* say(current.firstRun ? `${calibrated}\n\n${WHAT_I_DO}` : `${calibrated} ${BACK_TO_WORK}`);
 }
 
 export async function* onboardingStream(text: string, signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
