@@ -1,27 +1,17 @@
 "use client";
 
 import { motion } from "framer-motion";
-import {
-  ArrowDown,
-  ArrowRight,
-  CalendarCheck2,
-  CalendarDays,
-  Clock,
-  Cpu,
-  RefreshCw,
-  Sparkles,
-  Target,
-} from "lucide-react";
+import { ArrowDown, ArrowRight, CalendarCheck2, CalendarDays, Cpu, ListChecks, Sparkles, Timer } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { GoogleIcon } from "@/components/ui/google-icon";
 import { LogoMark } from "@/components/ui/logo";
 import type { SignInProps } from "./landing-page";
 
 const BADGES = [
-  { icon: Target, label: "Metas em blocos de foco" },
-  { icon: RefreshCw, label: "Replanejamento automático" },
+  { icon: ListChecks, label: "Projetos em etapas" },
+  { icon: Timer, label: "Encaixe com Pomodoro" },
   { icon: CalendarDays, label: "Google Agenda" },
-  { icon: Cpu, label: "Gemma local ou na nuvem" },
+  { icon: Cpu, label: "Modelos Gemma 4" },
 ];
 
 const container = {
@@ -64,9 +54,10 @@ export function Hero({ isAuthenticated, onSignIn }: SignInProps) {
           variants={item}
           className="mt-6 max-w-2xl text-base leading-relaxed text-pretty text-muted sm:text-lg"
         >
-          Conte ao Destrava qual é a meta e quanto tempo você tem. Agentes de IA dividem o
-          trabalho em blocos de foco, encaixam tudo nos horários livres do seu Google Agenda e
-          replanejam quando a semana muda.
+          Conte ao Destrava qual projeto você quer entregar e até quando. Agentes de IA dividem o
+          trabalho em etapas, estimam o esforço e encaixam tudo nos horários livres do seu Google
+          Agenda, só depois do seu Sim. Pelo mesmo chat você também consulta, agenda, edita e
+          exclui compromissos.
         </motion.p>
 
         <motion.div variants={item} className="mt-9 flex w-full flex-col items-center gap-3 sm:w-auto sm:flex-row">
@@ -147,7 +138,8 @@ function ChatPreview() {
         </div>
         <div className="space-y-4 rounded-2xl bg-ink-950/80 p-4 text-left sm:p-6">
           <div className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md bg-gradient-to-br from-violet-600 to-violet-800 px-4 py-2.5 text-sm">
-            Monte um plano para eu fazer meu TCC, tenho 10 horas livres esta semana
+            Quero criar um app de receitas para celular em React Native: cadastro e login, busca
+            por ingrediente e favoritos. Prazo de 3 semanas.
           </div>
           <div className="flex gap-3">
             <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg bg-ink-950 ring-1 ring-violet-500/60">
@@ -155,30 +147,40 @@ function ChatPreview() {
             </span>
             <div className="min-w-0 flex-1 space-y-3">
               <p className="text-sm leading-relaxed text-slate-200">
-                Bora destravar <strong className="text-white">TCC</strong>! Dividi as suas 10 horas
-                em 5 blocos de foco.
+                Montei um plano em <strong className="text-white">3 etapas</strong>. Esforço total
+                estimado pela rede neural: <strong className="text-white">11 story points</strong>.
               </p>
               <div className="max-w-md overflow-hidden rounded-2xl border border-purple-500/25 bg-ink-900">
                 <p className="flex items-center gap-2 border-b border-purple-500/15 px-4 py-3 font-display text-sm font-semibold">
-                  <CalendarCheck2 className="size-4 text-violet-300" /> Plano: TCC
-                  <span className="ml-auto text-xs font-normal text-emerald-300">
-                    5 blocos criados
-                  </span>
+                  <CalendarCheck2 className="size-4 text-violet-300" /> Plano do projeto
+                  <span className="ml-auto text-xs font-normal text-muted">11 story points</span>
                 </p>
                 {[
-                  ["Escopo e roteiro", "Seg · 19:00 – 21:00"],
-                  ["Pesquisa e referências", "Ter · 19:00 – 21:00"],
-                  ["Desenvolvimento", "Qua · 19:00 – 21:00"],
-                ].map(([phase, when]) => (
+                  [1, "Cadastro e login", 3, "sem dependência"],
+                  [2, "Busca de receitas por ingrediente", 5, "depende de 1"],
+                  [3, "Favoritos", 3, "depende de 1"],
+                ].map(([step, title, points, dependsOn]) => (
                   <p
-                    key={phase}
+                    key={step}
                     className="flex items-center gap-3 border-b border-purple-500/10 px-4 py-2 text-xs last:border-0"
                   >
-                    <Clock className="size-3.5 shrink-0 text-violet-400" />
-                    <span className="flex-1 text-slate-200">{phase}</span>
-                    <span className="text-muted tabular-nums">{when}</span>
+                    <span className="grid size-5 shrink-0 place-items-center rounded-md bg-violet-600/25 font-semibold text-violet-200">
+                      {step}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-slate-200">{title}</span>
+                    <span className="hidden text-muted sm:inline">{dependsOn}</span>
+                    <span className="rounded-full bg-violet-500/10 px-2 py-0.5 text-violet-200 tabular-nums">
+                      {points} SP
+                    </span>
                   </p>
                 ))}
+              </div>
+              <p className="text-sm text-slate-200">Quer que eu encaixe essas etapas nos seus horários livres?</p>
+              <div className="flex gap-2">
+                <span className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium">Sim</span>
+                <span className="rounded-lg border border-purple-500/25 bg-white/5 px-4 py-1.5 text-xs text-slate-300">
+                  Não
+                </span>
               </div>
             </div>
           </div>
