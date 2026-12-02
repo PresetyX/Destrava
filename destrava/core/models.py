@@ -20,6 +20,7 @@ class Bloco(BaseModel):
     inicio: datetime
     fim: datetime
     tipo: Literal["sono", "evento", "dia_inteiro", "manual"] = "evento"
+    transparencia: Literal["opaque", "transparent"] | None = None
 
 
 class HorarioLivre(BaseModel):

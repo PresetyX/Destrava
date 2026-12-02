@@ -17,6 +17,7 @@ from destrava.core import config
 from destrava.core.models import Bloco, Conflito, HorarioLivre, Visualizacao
 
 
+
 def normalizar_fuso(momento: datetime) -> datetime:
     """Coloca a data no fuso do projeto (config.FUSO).
 
@@ -262,6 +263,15 @@ def encontrar_conflitos(eventos: list[Bloco]) -> list[Conflito]:
 
     return conflitos
 
+def bloco_bloqueia(
+    tipo: str,
+    transparencia: str | None = None
+) -> bool:
+
+    if tipo != "dia_inteiro":
+        return True
+
+    return transparencia != "transparent"
 
 def montar_visualizacao(
     eventos: list[dict],
@@ -331,7 +341,7 @@ def montar_visualizacao(
     eventos_que_bloqueiam = [
         bloco
         for bloco in blocos_eventos
-        if bloco.tipo != "dia_inteiro" or config.DIA_INTEIRO_BLOQUEIA
+        if bloco_bloqueia(bloco.tipo, bloco.transparencia)
     ]
 
     # 6. Horários livres e conflitos (o sono e os dias inteiros não geram conflito).

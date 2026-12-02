@@ -22,6 +22,7 @@ from destrava.core.prazo import interpretar_prazo
 from destrava.core.dependencias import com_lista_de_dependencias, validar_dependencias
 from destrava.core.encaixe_pomodoro import encaixar_tarefas_pomodoro, SemEspacoPomodoro, calcular_deficit_minimo, periodo_acordado
 from destrava.prompts.supervisor import PROMPT_SUPERVISOR
+from destrava.core.agenda_engine import bloco_bloqueia
 
 
 class InterpretacaoSupervisor(BaseModel):
@@ -647,7 +648,10 @@ class AgenteSupervisor:
                 if not isinstance(ocupados, list):
                     return False
                 for bloco in ocupados:
-                    if bloco["tipo"] == "dia_inteiro" and not config.DIA_INTEIRO_BLOQUEIA:
+                    if not bloco_bloqueia(
+                        bloco["tipo"],
+                        bloco.get("transparencia")
+                    ):
                         continue
                     a = datetime.fromisoformat(bloco["inicio"])
                     b = datetime.fromisoformat(bloco["fim"])
