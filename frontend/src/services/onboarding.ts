@@ -34,7 +34,8 @@ import {
  * The first-run questions have none; a calibration started with "calibrar" (`firstRun: false`) has it.
  */
 type Step =
-  | { kind: "sleep"; canStop: boolean }
+  /** `choices`: buttons while asking "manhã ou noite?" for an ambiguous bedtime ("10"). */
+  | { kind: "sleep"; canStop: boolean; choices?: string[] }
   | { kind: "wake"; sleep: string; canStop: boolean }
   /** `thenCalibrate`: part of the first-run flow, calibration comes next. */
   | { kind: "free_slot"; thenCalibrate: boolean; canStop: boolean }
@@ -44,6 +45,8 @@ type Step =
       answers: (number | null)[];
       /** First-run calibration: no "Parar" (the minimum must be answered), only "Pular". */
       firstRun: boolean;
+      /** The last answer was a number without unit ("10"): buttons "10 min", "10 horas", "10 dias". */
+      unitFor?: number;
     };
 
 type Calibration = Extract<Step, { kind: "calibration" }>;
@@ -209,8 +212,34 @@ export function onboardingCanStop(): boolean {
 /** Buttons for the question that is open right now (shown under the greeting), if any. */
 export function onboardingQuickReplies(): string[] | undefined {
   if (step?.kind === "free_slot") return [...FREE_SLOT_OPTIONS];
-  if (step?.kind === "calibration" && canSkip(step)) return [SKIP_LABEL];
+  if (step?.kind === "sleep" && step.choices) return [...step.choices];
+  if (step?.kind === "calibration") {
+    const units = step.unitFor === undefined ? [] : unitOptions(step.unitFor);
+    const options = canSkip(step) ? [...units, SKIP_LABEL] : units;
+    return options.length ? options : undefined;
+  }
   return undefined;
+}
+
+/** "10" -> ["10 min", "10 horas", "10 dias"]: each one is read without doubt by /perfil/interpretar. */
+function unitOptions(value: number): string[] {
+  const n = String(value).replace(".", ",");
+  return [`${n} min`, `${n} horas`, `${n} dias`];
+}
+
+/**
+ * A bedtime written so it can only mean one hour (it goes back to /perfil/interpretar):
+ * "10:00" -> "10h da manhã", "22:00" -> "22h", "00:00" -> "meia-noite", "12:30" -> "meio-dia e meia".
+ */
+function unambiguousTime(hhmm: string): string {
+  const [hour, minute] = hhmm.split(":").map(Number);
+  if (hour === 0 && minute === 0) return "meia-noite";
+  if (hour === 0 && minute === 30) return "meia-noite e meia";
+  if (hour === 12 && minute === 0) return "meio-dia";
+  if (hour === 12 && minute === 30) return "meio-dia e meia";
+  const base = minute ? `${hour}h${String(minute).padStart(2, "0")}` : `${hour}h`;
+  if (hour === 12) return `${base} da tarde`;
+  return hour > 0 && hour < 12 ? `${base} da manhã` : base;
 }
 
 /** The account whose questions are half-answered (the greeting must be shown again), or null. */
@@ -269,8 +298,16 @@ async function* answerSleep(
     yield* keepSleep(signal);
     return;
   }
-  const sleep = await profileService.interpret(text, "dormir", signal);
+  const { valor: sleep, opcoes } = await profileService.interpretDetailed(text, "dormir", signal);
+  if (opcoes && opcoes.length > 1) {
+    // "10" may be 10h or 22h: never guess the bedtime, ask with one button per reading.
+    const choices = opcoes.map(unambiguousTime);
+    step = { kind: "sleep", canStop: current.canStop, choices };
+    yield* say(`Você dorme às **${choices[0]}** ou às **${choices[1]}**?`);
+    return;
+  }
   if (typeof sleep !== "string") {
+    step = { kind: "sleep", canStop: current.canStop };
     yield* say(`Não consegui entender esse horário. ${ASK_SLEEP}`);
     return;
   }
@@ -341,7 +378,7 @@ async function* answerFreeSlot(
       : `Tudo bem, mantive sua hora livre em **${formatMinutes(current)}**.`;
     saved += " Para mudar, escreva **configurar hora livre**.";
   } else {
-    const minutes = await profileService.interpret(text, "duracao", signal);
+    const minutes = await profileService.interpret(text, "minutos", signal);
     if (typeof minutes !== "number") {
       yield* askFreeSlot(`Não entendi esse tempo. ${askFreeSlotText()}`);
       return;
@@ -414,9 +451,20 @@ async function* answerCalibration(
     return;
   }
 
+  current.unitFor = undefined;
   let minutes: number | null = null;
   if (!SKIP.test(t)) {
-    const value = await profileService.interpret(text, "duracao", signal);
+    const { valor: value, sem_unidade: bare } = await profileService.interpretDetailed(text, "duracao", signal);
+    if (bare !== undefined) {
+      // "10" may be minutes, hours or days: ask instead of guessing.
+      current.unitFor = bare;
+      const n = String(bare).replace(".", ",");
+      yield* say(
+        `**${n}** o quê? Escolha a unidade ou responda com ela (ex.: **${n} min**, **${n} horas**, **${n} dias**). ` +
+          "Um dia conta como 8 horas de trabalho.",
+      );
+      return;
+    }
     if (typeof value !== "number") {
       yield* say(
         "Não entendi esse tempo. Responda algo como **2h**, **45 min**, **1 dia** ou **pular**.\n\n" +

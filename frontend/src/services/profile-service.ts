@@ -42,7 +42,17 @@ export interface CalibrationQuestionDto {
   demonstracao: string;
 }
 
-type InterpretKind = "dormir" | "acordar" | "duracao";
+/** duracao: calibration (a bare number asks for the unit); minutos: free time (a bare number is minutes). */
+type InterpretKind = "dormir" | "acordar" | "duracao" | "minutos";
+
+/** POST /perfil/interpretar. When the answer is ambiguous, valor is null and the chat asks. */
+export interface InterpretDto {
+  valor: string | number | null;
+  /** Sleep hour that may be morning or night ("10" -> ["10:00", "22:00"]). */
+  opcoes?: string[];
+  /** Duration without a unit ("10"): minutes, hours or days? */
+  sem_unidade?: number;
+}
 
 const json = (body: unknown): RequestInit => ({ body: JSON.stringify(body) });
 
@@ -68,14 +78,18 @@ export const profileService = {
     return request<ProfileDto>("/perfil/restaurar", { method: "POST", signal, ...json({ email }) });
   },
 
-  /** "HH:MM" for dormir/acordar, minutes for duracao; null when the answer has no time in it. */
+  /** "HH:MM" for dormir/acordar, minutes for duracao/minutos; null when not understood or ambiguous. */
   async interpret(text: string, kind: InterpretKind, signal?: AbortSignal): Promise<string | number | null> {
-    const { valor } = await request<{ valor: string | number | null }>("/perfil/interpretar", {
+    return (await this.interpretDetailed(text, kind, signal)).valor;
+  },
+
+  /** Same as interpret, plus what to ask when the answer is ambiguous. */
+  interpretDetailed(text: string, kind: InterpretKind, signal?: AbortSignal): Promise<InterpretDto> {
+    return request<InterpretDto>("/perfil/interpretar", {
       method: "POST",
       signal,
       ...json({ texto: text, tipo: kind }),
     });
-    return valor;
   },
 
   async calibrationQuestions(signal?: AbortSignal): Promise<CalibrationQuestionDto[]> {

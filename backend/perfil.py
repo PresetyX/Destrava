@@ -33,7 +33,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, StrictInt
 
 from destrava.core import config, pomodoro
-from destrava.core.horario import interpretar_duracao, interpretar_horario
+from destrava.core.horario import interpretar_duracao, interpretar_horario, numero_sem_unidade, opcoes_de_horario
 
 router = APIRouter()
 
@@ -241,7 +241,9 @@ class RestaurarRequest(BaseModel):
 
 class InterpretarRequest(BaseModel):
     texto: str
-    tipo: Literal["dormir", "acordar", "duracao"]
+    # duracao: calibração (número solto -> pergunta a unidade);
+    # minutos: hora livre (número solto = minutos, a pergunta já fala em minutos).
+    tipo: Literal["dormir", "acordar", "duracao", "minutos"]
 
 
 def _horario(texto: str, tipo: Literal["dormir", "acordar"]) -> time:
@@ -326,8 +328,20 @@ def restaurar(corpo: RestaurarRequest) -> dict[str, Any]:
 
 @router.post("/perfil/interpretar")
 def interpretar(corpo: InterpretarRequest) -> dict[str, Any]:
-    """Lê a resposta do onboarding: {valor} é "HH:MM" (sono) ou minutos (duração), ou null."""
+    """Lê a resposta do onboarding: {valor} é "HH:MM" (sono) ou minutos (duração), ou null.
+
+    Quando a resposta é ambígua, valor é null e vem o que o chat precisa perguntar:
+        - sono: {"opcoes": ["10:00", "22:00"]} ("10" para dormir: manhã ou noite?)
+        - duracao: {"sem_unidade": 10} ("10": minutos, horas ou dias?)
+    """
+    if corpo.tipo == "minutos":
+        return {"valor": interpretar_duracao(corpo.texto, numero_solto="minutos")}
     if corpo.tipo == "duracao":
+        numero = numero_sem_unidade(corpo.texto)
+        if numero is not None:
+            return {"valor": None, "sem_unidade": int(numero) if numero.is_integer() else numero}
         return {"valor": interpretar_duracao(corpo.texto)}
-    valor = interpretar_horario(corpo.texto, corpo.tipo)
-    return {"valor": f"{valor:%H:%M}" if valor else None}
+    opcoes = opcoes_de_horario(corpo.texto, corpo.tipo)
+    if len(opcoes) > 1:
+        return {"valor": None, "opcoes": [f"{opcao:%H:%M}" for opcao in opcoes]}
+    return {"valor": f"{opcoes[0]:%H:%M}" if opcoes else None}

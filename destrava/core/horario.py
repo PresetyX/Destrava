@@ -5,6 +5,10 @@ Usado no onboarding do chat:
     - interpretar_horario("7h30", "acordar") -> time(7, 30)
     - interpretar_duracao("1h30") -> 90 (minutos)
 
+O chat não adivinha quando a resposta é ambígua: pergunta.
+    - opcoes_de_horario("10", "dormir") -> [10:00, 22:00] (manhã ou noite?)
+    - numero_sem_unidade("10") -> 10 (minutos, horas ou dias?)
+
 Não chama APIs nem LLM: só regras. Devolve None quando não entende.
 """
 
@@ -127,11 +131,51 @@ def interpretar_horario(texto: str, tipo: TipoHorario) -> time | None:
     return time(hora, minuto)
 
 
-def interpretar_duracao(texto: str) -> int | None:
+def opcoes_de_horario(texto: str, tipo: TipoHorario) -> list[time]:
+    """Leituras possíveis do horário: uma quando não há dúvida, duas quando há.
+
+    Para dormir, interpretar_horario lê "10" como 22h ("ninguém dorme às 10h").
+    Isso muda o que a pessoa escreveu, então aqui as duas leituras voltam para
+    o chat perguntar: "10" -> [10:00, 22:00]; "12" -> [12:00, 00:00]. Com
+    "da manhã"/"da noite", 24h ("23h") ou madrugada ("1"), a leitura é única.
+
+    Returns:
+        [] quando não há horário; [horário] ou [como escrito, à noite].
+    """
+    lido = interpretar_horario(texto, tipo)
+    if lido is None:
+        return []
+    # "acordar" nunca soma 12h: é o horário exatamente como foi escrito.
+    como_escrito = interpretar_horario(texto, "acordar")
+    if tipo == "dormir" and como_escrito is not None and como_escrito != lido:
+        return [como_escrito, lido]
+    return [lido]
+
+
+def numero_sem_unidade(texto: str) -> float | None:
+    """O número quando a resposta é só um número, sem unidade ("10", "uns 3").
+
+    Na calibração, "10" pode ser 10 minutos, horas ou dias: o chat pergunta.
+    Com unidade ("10 min", "2h", "1 dia") ou formato de hora ("1:30"), None.
+    """
+    if tem_numero_negativo(texto, qualquer=True):
+        return None
+    t = _normalizar(texto).replace(",", ".")
+    t = re.sub(r"\bmeia hora\b", "30 min", t)
+    if re.search(r"\d\s*(?:dias?|d\b|horas?|hrs?|h|minutos?|mins?|m\b)|\d:\d", t):
+        return None
+    solto = re.fullmatch(r"\D*?(\d+(?:\.\d+)?)\D*", t)
+    return float(solto.group(1)) if solto else None
+
+
+def interpretar_duracao(texto: str, numero_solto: Literal["horas_ou_minutos", "minutos"] = "horas_ou_minutos") -> int | None:
     """Duração de uma tarefa, em minutos ("2h", "1h30", "90 min", "meia hora", "2 dias").
 
-    Um dia de trabalho vale 8 horas. Número solto até 12 é lido como horas
-    ("3" = 3 horas); acima disso, como minutos ("45" = 45 minutos).
+    Um dia de trabalho vale 8 horas. Número solto (sem unidade), conforme
+    ``numero_solto``: "horas_ou_minutos" lê até 12 como horas ("3" = 3 horas)
+    e acima disso como minutos ("45" = 45 minutos); "minutos" lê sempre como
+    minutos (a hora livre pergunta em minutos). A calibração não usa número
+    solto: pergunta a unidade (numero_sem_unidade).
     """
     if tem_numero_negativo(texto, qualquer=True):
         return None
@@ -163,7 +207,10 @@ def interpretar_duracao(texto: str) -> int | None:
         solto = re.fullmatch(r"\D*?(\d+(?:\.\d+)?)\D*", t)
         if solto:
             valor = float(solto.group(1))
-            achou, total = True, valor * 60 if valor <= 12 else valor
+            if numero_solto == "minutos":
+                achou, total = True, valor
+            else:
+                achou, total = True, valor * 60 if valor <= 12 else valor
     if not achou:
         return None
     minutos = round(total)

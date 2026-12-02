@@ -9,7 +9,7 @@ from destrava.agents.supervisor import _horario_acordado
 from destrava.core import config, pomodoro
 from destrava.core.agenda_engine import gerar_blocos_sono
 from destrava.core.encaixe_pomodoro import encaixar_tarefas_pomodoro, periodo_acordado
-from destrava.core.horario import interpretar_duracao, interpretar_horario
+from destrava.core.horario import interpretar_duracao, interpretar_horario, numero_sem_unidade, opcoes_de_horario
 
 EMAIL = "pessoa@exemplo.com"
 
@@ -108,6 +108,73 @@ def test_interpretar_rota(cliente):
     assert cliente.post("/perfil/interpretar", json={"texto": "11 da noite", "tipo": "dormir"}).json() == {"valor": "23:00"}
     assert cliente.post("/perfil/interpretar", json={"texto": "1h30", "tipo": "duracao"}).json() == {"valor": 90}
     assert cliente.post("/perfil/interpretar", json={"texto": "sei lá", "tipo": "acordar"}).json() == {"valor": None}
+
+
+# ---------------------------------------------------------------------------
+# Respostas ambíguas: o chat pergunta em vez de adivinhar
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [
+        ("10 hrs", ["10:00", "22:00"]),  # o caso relatado: antes virava 22h sem perguntar
+        ("10", ["10:00", "22:00"]),
+        ("dez horas", ["10:00", "22:00"]),
+        ("10:30", ["10:30", "22:30"]),
+        ("12", ["12:00", "00:00"]),
+        ("11 da noite", ["23:00"]),
+        ("10 da manhã", ["10:00"]),
+        ("23h", ["23:00"]),
+        ("1", ["01:00"]),
+        ("meia-noite", ["00:00"]),
+        ("abacaxi", []),
+    ],
+)
+def test_opcoes_de_horario_para_dormir(texto, esperado):
+    assert [f"{h:%H:%M}" for h in opcoes_de_horario(texto, "dormir")] == esperado
+
+
+@pytest.mark.parametrize("texto", ["7h", "10", "6:30", "8 da manhã"])
+def test_acordar_nunca_e_ambiguo(texto):
+    assert len(opcoes_de_horario(texto, "acordar")) == 1
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [("10", 10), ("3", 3), ("uns 3", 3), ("3,5", 3.5), ("dez", 10),
+     ("10 min", None), ("2h", None), ("1 dia", None), ("1:30", None), ("meia hora", None), ("não sei", None)],
+)
+def test_numero_sem_unidade(texto, esperado):
+    assert numero_sem_unidade(texto) == esperado
+
+
+def test_rota_pergunta_manha_ou_noite_para_dormir(cliente):
+    resposta = cliente.post("/perfil/interpretar", json={"texto": "10 hrs", "tipo": "dormir"}).json()
+    assert resposta == {"valor": None, "opcoes": ["10:00", "22:00"]}
+
+
+@pytest.mark.parametrize("botao, esperado", [("10h da manhã", "10:00"), ("22h", "22:00"), ("meia-noite", "00:00"), ("meio-dia", "12:00")])
+def test_botoes_da_pergunta_de_sono_tem_leitura_unica(cliente, botao, esperado):
+    resposta = cliente.post("/perfil/interpretar", json={"texto": botao, "tipo": "dormir"}).json()
+    assert resposta == {"valor": esperado}
+
+
+def test_rota_pede_unidade_na_calibracao(cliente):
+    assert cliente.post("/perfil/interpretar", json={"texto": "10", "tipo": "duracao"}).json() == {
+        "valor": None, "sem_unidade": 10,
+    }
+    assert cliente.post("/perfil/interpretar", json={"texto": "3,5", "tipo": "duracao"}).json()["sem_unidade"] == 3.5
+
+
+@pytest.mark.parametrize("botao, minutos", [("10 min", 10), ("10 horas", 600), ("10 dias", 4800), ("3,5 horas", 210)])
+def test_botoes_de_unidade_da_calibracao(cliente, botao, minutos):
+    assert cliente.post("/perfil/interpretar", json={"texto": botao, "tipo": "duracao"}).json() == {"valor": minutos}
+
+
+@pytest.mark.parametrize("texto, minutos", [("50", 50), ("2", 2), ("1 hora", 60), ("1h30", 90)])
+def test_hora_livre_le_numero_solto_como_minutos(cliente, texto, minutos):
+    assert cliente.post("/perfil/interpretar", json={"texto": texto, "tipo": "minutos"}).json() == {"valor": minutos}
 
 
 def test_calibracao_fica_no_perfil_da_conta_ativa():
