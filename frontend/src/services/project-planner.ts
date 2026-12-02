@@ -233,7 +233,11 @@ function* offerPlan(plan: ProjectPlan, description: string): Generator<Inference
   pendingSchedule = { plan, goal: goalFromDescription(description) };
   yield {
     type: "token",
-    value: `${summarize(plan)}\n\nQuer que eu encaixe essas etapas nos seus horários livres do Google Agenda até **${longDate(plan.deadline)}**?`,
+    value:
+      `${summarize(plan)}\n\n` +
+      "**Antes de responder, confira as dependências no cartão:** clique nos números em *Depende de* para " +
+      "dizer o que precisa ficar pronto antes de cada etapa. As que não dependem de nenhuma podem ser feitas em qualquer ordem.\n\n" +
+      `Quer que eu encaixe essas etapas nos seus horários livres do Google Agenda até **${longDate(plan.deadline)}**?`,
   };
   yield { type: "project_plan", plan };
   yield { type: "confirmation_request" };

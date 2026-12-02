@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, Flag, ListChecks, RotateCcw } from "lucide-react";
+import { Check, ChevronDown, Flag, ListChecks, PencilLine, RotateCcw } from "lucide-react";
 import { useId, useState } from "react";
 import { formatShortDate } from "@/lib/format";
 import { type ProjectPlan, type ProjectTask, taskDependencies } from "@/lib/types";
@@ -72,21 +72,28 @@ export function ProjectPlanCard({
         </div>
       </header>
       {editable && (
-        <div className="flex items-start gap-3 border-b border-purple-500/10 py-2.5 pr-4 pl-5 text-xs text-slate-400">
-          <p className="flex-1">
-            Marque de quais etapas cada uma depende. As que não dependem de outra podem ser feitas em
-            qualquer ordem, e eu encaixo onde couber na agenda.
-          </p>
-          {edited && (
-            <button
-              type="button"
-              onClick={restoreSuggestion}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-violet-300 transition hover:bg-violet-600/15 hover:text-violet-100"
-            >
-              <RotateCcw className="size-3" aria-hidden="true" />
-              Sugestão da IA
-            </button>
-          )}
+        <div className="border-b border-purple-500/10 py-3 pr-4 pl-5">
+          <div className="flex items-start gap-3 rounded-xl border border-violet-400/40 bg-violet-600/15 p-3">
+            <PencilLine className="mt-0.5 size-4 shrink-0 text-violet-200" aria-hidden="true" />
+            <div className="min-w-0 flex-1 text-xs text-slate-300">
+              <p className="text-sm font-medium text-white">Você pode alterar as dependências</p>
+              <p className="mt-0.5">
+                Clique nos números em <strong className="text-violet-100">Depende de</strong> para marcar ou
+                desmarcar o que precisa ficar pronto antes. Etapas sem dependência podem ser feitas em qualquer
+                ordem, e eu encaixo onde couber na agenda.
+              </p>
+            </div>
+            {edited && (
+              <button
+                type="button"
+                onClick={restoreSuggestion}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-violet-200 transition hover:bg-violet-600/25 hover:text-white"
+              >
+                <RotateCcw className="size-3" aria-hidden="true" />
+                Sugestão da IA
+              </button>
+            )}
+          </div>
         </div>
       )}
       <ol className="divide-y divide-purple-500/10">
@@ -157,7 +164,10 @@ function TaskRow({
 
       {onDependenciesChange && (
         <div className="flex flex-wrap items-center gap-1.5 pr-4 pb-2.5 pl-14 text-xs">
-          <span className="mr-0.5 text-slate-400">Depende de:</span>
+          <span className="mr-0.5 inline-flex items-center gap-1 text-slate-300">
+            <PencilLine className="size-3 text-violet-300" aria-hidden="true" />
+            Depende de:
+          </span>
           {earlier.length === 0 ? (
             <span className="text-slate-500">nenhuma etapa (é a primeira)</span>
           ) : (
@@ -170,14 +180,15 @@ function TaskRow({
                     type="button"
                     aria-pressed={selected}
                     aria-label={`Etapa ${other.step}: ${other.title}`}
-                    title={other.title}
+                    title={`${selected ? "Clique para desmarcar" : "Clique para marcar"}: ${other.title}`}
                     onClick={() => toggle(other.step)}
-                    className={`grid size-6 place-items-center rounded-md border text-[0.7rem] font-semibold tabular-nums transition ${
+                    className={`inline-flex h-7 min-w-7 cursor-pointer items-center justify-center gap-0.5 rounded-md border px-1.5 text-[0.72rem] font-semibold tabular-nums transition ${
                       selected
-                        ? "border-violet-400/70 bg-violet-600/40 text-white"
-                        : "border-white/10 bg-white/5 text-slate-400 hover:border-violet-400/40 hover:text-slate-200"
+                        ? "border-violet-400/80 bg-violet-600/45 text-white hover:bg-violet-600/60"
+                        : "border-dashed border-violet-300/40 bg-transparent text-slate-300 hover:border-solid hover:border-violet-400/70 hover:bg-violet-600/15 hover:text-white"
                     }`}
                   >
+                    {selected && <Check className="size-3" aria-hidden="true" />}
                     {other.step}
                   </button>
                 );
