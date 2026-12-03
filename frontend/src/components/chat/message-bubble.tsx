@@ -52,11 +52,14 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
   const openAgenda = useUiStore((state) => state.openAgenda);
   const isGenerating = useChatStore((state) => state.isGenerating);
   const setTaskDependencies = useChatStore((state) => state.setTaskDependencies);
+  const replanTask = useChatStore((state) => state.replanTask);
+  const restoreTask = useChatStore((state) => state.restoreTask);
   const confirmDeadline = useChatStore((state) => state.confirmDeadline);
   const cancelDeadline = useChatStore((state) => state.cancelDeadline);
   const answerConfirmation = useChatStore((state) => state.answerConfirmation);
   // Only the latest message's form can be sent: once the user moves on, it is a record.
   const isLatest = useChatStore((state) => state.messages.at(-1)?.id === message.id);
+  const planEditable = message.confirmation === "pending" && message.status === "done" && !isGenerating;
 
   return (
     <motion.li
@@ -131,10 +134,10 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
               plan={message.projectPlan}
               // Editable only while the plan waits for Sim or Não (afterwards it is a record).
               onDependenciesChange={
-                message.confirmation === "pending" && message.status === "done" && !isGenerating
-                  ? (step, dependsOn) => setTaskDependencies(message.id, step, dependsOn)
-                  : undefined
+                planEditable ? (step, dependsOn) => setTaskDependencies(message.id, step, dependsOn) : undefined
               }
+              onReplan={planEditable ? (step, feedback, signal) => replanTask(message.id, step, feedback, signal) : undefined}
+              onRestore={planEditable ? (task) => restoreTask(message.id, task) : undefined}
             />
           </div>
         )}
@@ -196,12 +199,15 @@ function ConfirmationButtons({
 }) {
   const answer = useChatStore((state) => state.answerConfirmation);
   const isGenerating = useChatStore((state) => state.isGenerating);
+  // A step being replanned: "Confirmar plano" would send the old version.
+  const isReplanning = useChatStore((state) => state.isReplanning);
+  const busy = isGenerating || isReplanning;
 
   return (
     <div role="group" aria-label="Responder à pergunta" className="mt-4 flex flex-wrap gap-3">
       <Button
         className="min-w-28"
-        disabled={isGenerating}
+        disabled={busy}
         icon={<Check className="size-4" aria-hidden="true" />}
         onClick={() => void answer(messageId, true)}
       >
@@ -210,7 +216,7 @@ function ConfirmationButtons({
       <Button
         variant="secondary"
         className="min-w-28"
-        disabled={isGenerating}
+        disabled={busy}
         icon={<X className="size-4" aria-hidden="true" />}
         onClick={() => void answer(messageId, false)}
       >

@@ -7,6 +7,7 @@
  *   POST /prazos/interpretar  -> reads a deadline from a short answer ("até sexta").
  *   POST /projetos/agendar    -> deadline class + calendar preview (nothing created yet).
  *   POST /projetos/agendar/confirmar -> creates the previewed events.
+ *   POST /projetos/etapas/replanejar -> a new version of one step, from the user's comment.
  */
 import { type ModelId, type ProjectPlan, type ProjectTask, taskDependencies } from "@/lib/types";
 import type { EventDto } from "./contracts";
@@ -111,6 +112,36 @@ export const projectService = {
       },
       needsDeadline: !dto.prazo && !deadline,
     };
+  },
+
+  /**
+   * Asks the planner for a new version of one step, saying what was not good about it.
+   * The backend keeps the step number and its dependencies and estimates the story points again;
+   * the caller swaps the step in the plan.
+   */
+  async replanStep(
+    plan: ProjectPlan,
+    step: number,
+    feedback: string,
+    modelId: ModelId,
+    signal?: AbortSignal,
+  ): Promise<ProjectTask> {
+    const dto = await request<{ tarefa: ProjectTaskDto }>("/projetos/etapas/replanejar", {
+      method: "POST",
+      body: JSON.stringify({
+        texto: plan.description,
+        prazo: plan.deadline,
+        tarefas: plan.tasks.map(toTaskDto),
+        etapa: step,
+        feedback,
+        modelo: modelId,
+      }),
+      signal,
+    });
+    if (!dto?.tarefa || dto.tarefa.etapa !== step) {
+      throw new ApiError("O planejador não devolveu a nova versão da etapa. Tente de novo.", "EmptyStep");
+    }
+    return toProjectTask(dto.tarefa);
   },
 
   /** Deadline (YYYY-MM-DD) in a short answer, or null. Rejects with the backend message if it already passed. */
