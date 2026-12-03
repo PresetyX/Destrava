@@ -11,19 +11,23 @@
  *      GET /calibracao (known story points). The backend turns the answers into the user's
  *      minutes per story point, used for every estimate from then on.
  *
- * Answers are free text ("11 da noite", "1h30", "pular") read by the backend
+ * Answers are free text ("11 da noite", "1h30", "não sei") read by the backend
  * (POST /perfil/interpretar). "configurar sono", "configurar hora livre" and "calibrar"
  * restart a step later on. Those reconfigurations show a "Parar" button that leaves the question
  * without changing anything. The first-run questions have none.
  *
- * Calibration needs MIN_CALIBRATION_ANSWERS answers: every question shows how many are missing,
- * and the "Pular" button only appears while skipping still leaves room for the minimum.
+ * Every calibration question has "Não sei" and "Pular" buttons (both do the same): that answer is
+ * sent as null and the backend uses the dataset default for that task (its story points x 60 min).
+ * There is no minimum: the calibration can end with no answer at all.
+ *
+ * Calibration and free time ask the unit instead of guessing: "10" (minutes, hours or days?) and
+ * "2:20" (2h20 or 2 min e 20 s?) come back as buttons that can only be read one way.
  */
 import { ApiError } from "./http";
 import type { InferenceChunk } from "./inference-service";
 import {
   type CalibrationQuestionDto,
-  MIN_CALIBRATION_ANSWERS,
+  type InterpretDto,
   MIN_FREE_SLOT_RANGE,
   type ProfileDto,
   profileService,
@@ -37,16 +41,19 @@ type Step =
   /** `choices`: buttons while asking "manhã ou noite?" for an ambiguous bedtime ("10"). */
   | { kind: "sleep"; canStop: boolean; choices?: string[] }
   | { kind: "wake"; sleep: string; canStop: boolean }
-  /** `thenCalibrate`: part of the first-run flow, calibration comes next. */
-  | { kind: "free_slot"; thenCalibrate: boolean; canStop: boolean }
+  /**
+   * `thenCalibrate`: part of the first-run flow, calibration comes next.
+   * `unitChoices`: the last answer had no unit ("30", "1:30"): buttons "30 min", "30 horas".
+   */
+  | { kind: "free_slot"; thenCalibrate: boolean; canStop: boolean; unitChoices?: string[] }
   | {
       kind: "calibration";
       questions: CalibrationQuestionDto[];
       answers: (number | null)[];
-      /** First-run calibration: no "Parar" (the minimum must be answered), only "Pular". */
+      /** First-run calibration: no "Parar", only "Não sei" and "Pular" (every answer may be skipped). */
       firstRun: boolean;
-      /** The last answer was a number without unit ("10"): buttons "10 min", "10 horas", "10 dias". */
-      unitFor?: number;
+      /** The last answer had no unit ("10", "2:20"): buttons "10 min", "10 horas", "10 dias". */
+      unitChoices?: string[];
     };
 
 type Calibration = Extract<Step, { kind: "calibration" }>;
@@ -88,21 +95,29 @@ const askFreeSlotText = () =>
 const FREE_SLOT_OPTIONS = ["15 min", "30 min", "45 min", "1 hora"];
 /** End of the first-run questions: everything the chat does, not only planning. */
 const WHAT_I_DO = [
-  "Tudo pronto! Pelo chat eu consigo:",
-  "- **Planejar** um projeto até o prazo. Conte onde ele roda, as funcionalidades e as tecnologias: " +
-    '"Quero criar um app de receitas para celular em React Native, com backend em Node.js e banco PostgreSQL: cadastro e login, busca de receitas por ingrediente, favoritos e lista de compras. Prazo de 3 semanas."',
+  "Pelo chat eu consigo:",
+  "- **Planejar** um projeto até o prazo, dividido em etapas",
   "- **Visualizar** sua agenda e seus horários livres: \"Quais horários livres eu tenho amanhã?\"",
   "- **Agendar** compromissos (com dia e horário de início e fim): \"Marque estudar cálculo amanhã das 14h às 16h\"",
   "- **Editar** ou **excluir** eventos: \"Mude a reunião de sexta para das 16h às 17h\"",
   "",
   "Para ver tudo o que eu faço, abra o menu da sua conta (sua foto, no canto superior direito) e clique em **Funcionalidades**.",
+  "",
+  "Quer começar por um projeto? Conte onde ele roda, as funcionalidades e as tecnologias, por exemplo:",
+  "",
+  '> "Quero criar um app de receitas para celular em React Native, com backend em Node.js e banco PostgreSQL: cadastro e login, busca de receitas por ingrediente, favoritos e lista de compras. Prazo de 3 semanas."',
+  "",
+  "**Tudo pronto! Pode me falar o que você quer 👇**",
 ].join("\n");
 
 /** After a reconfiguration ("calibrar"): back to whatever the user was doing. */
 const BACK_TO_WORK = "Já pode voltar a planejar projetos ou ver, agendar, editar e excluir eventos pelo chat.";
 
-/** Button that skips a calibration question; read like the typed word (SKIP). */
-const SKIP_LABEL = "Pular";
+/**
+ * Calibration answers for "I can't tell": both are sent as null and the backend uses the dataset
+ * default. "Pular" is there too so nobody has to admit not knowing.
+ */
+const SKIP_LABELS = ["Não sei", "Pular"];
 
 function sleepHours(sleep: string, wake: string): string {
   const toMinutes = (hhmm: string) => {
@@ -111,28 +126,6 @@ function sleepHours(sleep: string, wake: string): string {
   };
   const minutes = (toMinutes(wake) - toMinutes(sleep) + 24 * 60) % (24 * 60);
   return (Math.round((minutes / 60) * 10) / 10).toLocaleString("pt-BR");
-}
-
-/** Answers (not skipped) still missing to reach the minimum. */
-function missingAnswers(current: Calibration): number {
-  const answered = current.answers.filter((minutes) => minutes !== null).length;
-  return Math.max(0, MIN_CALIBRATION_ANSWERS - answered);
-}
-
-/** The open question may be skipped only if the ones left (after it) can still reach the minimum. */
-function canSkip(current: Calibration): boolean {
-  const leftAfterThis = current.questions.length - current.answers.length - 1;
-  return leftAfterThis >= missingAnswers(current);
-}
-
-/** Progress toward the minimum, shown under every question. */
-function progress(current: Calibration): string {
-  const missing = missingAnswers(current);
-  if (missing === 0) {
-    return `✅ Mínimo de ${MIN_CALIBRATION_ANSWERS} respostas atingido: as próximas são opcionais, mas deixam a estimativa mais precisa.`;
-  }
-  const status = `Respondidas: **${MIN_CALIBRATION_ANSWERS - missing} de ${MIN_CALIBRATION_ANSWERS}** obrigatórias.`;
-  return canSkip(current) ? status : `${status} Esta pergunta não pode ser pulada para chegar ao mínimo.`;
 }
 
 function question(current: Calibration): string {
@@ -144,13 +137,11 @@ function question(current: Calibration): string {
     `- Entregáveis: ${q.entregaveis}`,
     `- Como demonstrar: ${q.demonstracao}`,
     "",
-    `Quanto tempo você levaria para fazer isso? (ex.: 2h, 90 min, 1 dia${canSkip(current) ? ", ou **pular**" : ""})`,
-    "",
-    progress(current),
+    "Quanto tempo você levaria para fazer isso? (ex.: 2h, 90 min, 1 dia, ou **Não sei** / **Pular**)",
   ].join("\n");
 }
 
-/** `firstRun`: part of the first-run questions (only "Pular"); false for "calibrar" ("Pular" and "Parar"). */
+/** `firstRun`: part of the first-run questions ("Não sei" and "Pular"); false for "calibrar" (also "Parar"). */
 async function startCalibration(firstRun: boolean, signal?: AbortSignal): Promise<string> {
   const questions = await profileService.calibrationQuestions(signal);
   const current: Calibration = { kind: "calibration", questions, answers: [], firstRun };
@@ -159,7 +150,7 @@ async function startCalibration(firstRun: boolean, signal?: AbortSignal): Promis
   return [
     `Agora, ${questions.length} perguntas rápidas para eu calibrar quanto tempo **você** leva por story point. ` +
       "Para cada tarefa, diga quanto tempo levaria trabalhando nela sozinho. " +
-      `Responda **pelo menos ${MIN_CALIBRATION_ANSWERS}**; nas que não souber, use o botão **Pular**.${leave}`,
+      `Se não souber ou preferir não responder alguma, use **Não sei** ou **Pular**: eu uso um tempo padrão para aquela tarefa.${leave}`,
     "",
     question(current),
   ].join("\n");
@@ -211,20 +202,50 @@ export function onboardingCanStop(): boolean {
 
 /** Buttons for the question that is open right now (shown under the greeting), if any. */
 export function onboardingQuickReplies(): string[] | undefined {
-  if (step?.kind === "free_slot") return [...FREE_SLOT_OPTIONS];
+  if (step?.kind === "free_slot") return [...(step.unitChoices ?? FREE_SLOT_OPTIONS)];
   if (step?.kind === "sleep" && step.choices) return [...step.choices];
-  if (step?.kind === "calibration") {
-    const units = step.unitFor === undefined ? [] : unitOptions(step.unitFor);
-    const options = canSkip(step) ? [...units, SKIP_LABEL] : units;
-    return options.length ? options : undefined;
-  }
+  if (step?.kind === "calibration") return [...(step.unitChoices ?? []), ...SKIP_LABELS];
   return undefined;
 }
 
-/** "10" -> ["10 min", "10 horas", "10 dias"]: each one is read without doubt by /perfil/interpretar. */
-function unitOptions(value: number): string[] {
-  const n = String(value).replace(".", ",");
-  return [`${n} min`, `${n} horas`, `${n} dias`];
+/**
+ * The unit question for a duration that can be read more than one way, or null when there is no
+ * doubt. Each button goes back to /perfil/interpretar and is read without doubt:
+ *   "10"   -> "**10** o quê?"                 ["10 min", "10 horas", "10 dias"]
+ *   "2:20" -> "2 horas e 20 minutos ou ...?"  ["2h20", "2 min e 20 s"]
+ * `withDays`: calibration offers days (8 h of work); free time does not.
+ */
+function unitQuestion(read: InterpretDto, withDays: boolean): { text: string; choices: string[] } | null {
+  if (read.sem_unidade !== undefined) {
+    const n = String(read.sem_unidade).replace(".", ",");
+    const choices = [`${n} min`, `${n} horas`, ...(withDays ? [`${n} dias`] : [])];
+    return {
+      text:
+        `**${n}** o quê? Escolha a unidade ou responda com ela (ex.: ${choices.map((c) => `**${c}**`).join(", ")}).` +
+        (withDays ? " Um dia conta como 8 horas de trabalho." : ""),
+      choices,
+    };
+  }
+  if (read.relogio) {
+    const [a, b] = read.relogio;
+    const clock = `${a}:${String(b).padStart(2, "0")}`;
+    // The same "a:b" read as hours:minutes and as minutes:seconds.
+    const unit = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+    const [hours, minutes, seconds] = [unit(a, "hora", "horas"), unit(b, "minuto", "minutos"), unit(b, "segundo", "segundos")];
+    const asHours =
+      a === 0 ? [`${b} min`, minutes] : b === 0 ? [`${a}h`, hours] : [`${a}h${String(b).padStart(2, "0")}`, `${hours} e ${minutes}`];
+    const asMinutes =
+      a === 0
+        ? [`${b} s`, seconds]
+        : b === 0
+          ? [`${a} min`, unit(a, "minuto", "minutos")]
+          : [`${a} min e ${b} s`, `${unit(a, "minuto", "minutos")} e ${seconds}`];
+    return {
+      text: `**${clock}** quer dizer **${asHours[1]}** ou **${asMinutes[1]}**? Escolha uma opção ou responda com a unidade.`,
+      choices: [asHours[0], asMinutes[0]],
+    };
+  }
+  return null;
 }
 
 /**
@@ -378,7 +399,16 @@ async function* answerFreeSlot(
       : `Tudo bem, mantive sua hora livre em **${formatMinutes(current)}**.`;
     saved += " Para mudar, escreva **configurar hora livre**.";
   } else {
-    const minutes = await profileService.interpret(text, "minutos", signal);
+    current.unitChoices = undefined;
+    const read = await profileService.interpretDetailed(text, "minutos", signal);
+    const unit = unitQuestion(read, false);
+    if (unit) {
+      // "30" or "1:30": minutes or hours? Ask instead of guessing.
+      current.unitChoices = unit.choices;
+      yield* say(unit.text);
+      return;
+    }
+    const minutes = read.valor;
     if (typeof minutes !== "number") {
       yield* askFreeSlot(`Não entendi esse tempo. ${askFreeSlotText()}`);
       return;
@@ -424,12 +454,8 @@ async function* answerCalibration(
 ): AsyncGenerator<InferenceChunk> {
   const t = normalize(text);
   if (STOP.test(t) && current.firstRun) {
-    // First run: the calibration must be answered (no "Parar"); the minimum is small.
-    yield* say(
-      `Para estimar seus tempos preciso de pelo menos **${MIN_CALIBRATION_ANSWERS} respostas** nesta primeira calibração. ` +
-        "Se não souber esta, use **Pular**.\n\n" +
-        question(current),
-    );
+    // First run: no "Parar", but nothing blocks either: "Não sei" moves on with the default time.
+    yield* say(`Se não souber responder, use **Não sei** ou **Pular**: eu uso um tempo padrão.\n\n${question(current)}`);
     return;
   }
   if (STOP.test(t)) {
@@ -440,34 +466,21 @@ async function* answerCalibration(
     return;
   }
 
-  if (SKIP.test(t) && !canSkip(current)) {
-    const missing = missingAnswers(current);
-    yield* say(
-      `Esta não pode ser pulada: ${missing === 1 ? "falta 1 resposta" : `faltam ${missing} respostas`} ` +
-        `para o mínimo de ${MIN_CALIBRATION_ANSWERS} e não sobram perguntas suficientes. ` +
-        "Dê sua melhor estimativa (ex.: 2h, 90 min, 1 dia).\n\n" +
-        question(current),
-    );
-    return;
-  }
-
-  current.unitFor = undefined;
+  current.unitChoices = undefined;
   let minutes: number | null = null;
   if (!SKIP.test(t)) {
-    const { valor: value, sem_unidade: bare } = await profileService.interpretDetailed(text, "duracao", signal);
-    if (bare !== undefined) {
-      // "10" may be minutes, hours or days: ask instead of guessing.
-      current.unitFor = bare;
-      const n = String(bare).replace(".", ",");
-      yield* say(
-        `**${n}** o quê? Escolha a unidade ou responda com ela (ex.: **${n} min**, **${n} horas**, **${n} dias**). ` +
-          "Um dia conta como 8 horas de trabalho.",
-      );
+    const read = await profileService.interpretDetailed(text, "duracao", signal);
+    const unit = unitQuestion(read, true);
+    if (unit) {
+      // "10" (minutes, hours or days?) or "2:20" (2h20 or 2 min e 20 s?): ask instead of guessing.
+      current.unitChoices = unit.choices;
+      yield* say(unit.text);
       return;
     }
+    const value = read.valor;
     if (typeof value !== "number") {
       yield* say(
-        "Não entendi esse tempo. Responda algo como **2h**, **45 min**, **1 dia** ou **pular**.\n\n" +
+        "Não entendi esse tempo. Responda algo como **2h**, **45 min**, **1 dia** ou use **Não sei** / **Pular**.\n\n" +
           question(current),
       );
       return;
@@ -491,9 +504,13 @@ async function* answerCalibration(
   }
   needsCalibration = false;
   const profile = await profileService.get(email!, signal);
+  const answered = current.answers.filter((minutes) => minutes !== null).length;
   const calibrated =
-    `Calibrado! Para você, cada story point vale cerca de **${profile.minutos_por_story_point} min** de trabalho. ` +
-    "Vou usar isso para estimar e encaixar suas tarefas na agenda.";
+    (answered === 0
+      ? `Calibrado com o tempo padrão: cada story point vale **${profile.minutos_por_story_point} min** de trabalho. ` +
+        "Quando quiser ajustar ao seu ritmo, escreva **calibrar**."
+      : `Calibrado! Para você, cada story point vale cerca de **${profile.minutos_por_story_point} min** de trabalho.`) +
+    " Vou usar isso para estimar e encaixar suas tarefas na agenda.";
   yield* say(current.firstRun ? `${calibrated}\n\n${WHAT_I_DO}` : `${calibrated} ${BACK_TO_WORK}`);
 }
 
@@ -511,7 +528,7 @@ export async function* onboardingStream(text: string, signal?: AbortSignal): Asy
   else if (step?.kind === "wake") yield* answerWake(step, text, signal);
   else if (step?.kind === "free_slot") yield* answerFreeSlot(step, text, signal);
   else if (step?.kind === "calibration") yield* answerCalibration(step, text, signal);
-  // Whatever question is open now: its quick answers ("15 min"…, "Pular") and, when it can be
+  // Whatever question is open now: its quick answers ("15 min"…, "Não sei") and, when it can be
   // left, the "Parar" button.
   const options = onboardingQuickReplies();
   if (options) yield { type: "quick_replies", options };

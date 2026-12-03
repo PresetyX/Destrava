@@ -29,9 +29,6 @@ export interface ProfileDto {
   min_free_slot_minutes: number;
 }
 
-/** Answers (not skipped) the backend needs to calibrate: MINIMO_RESPOSTAS_CALIBRACAO in backend/perfil.py. */
-export const MIN_CALIBRATION_ANSWERS = 3;
-
 /** Accepted range for the "hora livre", same as the backend (PUT /perfil/hora-livre). */
 export const MIN_FREE_SLOT_RANGE = { min: 10, max: 240 } as const;
 
@@ -42,7 +39,7 @@ export interface CalibrationQuestionDto {
   demonstracao: string;
 }
 
-/** duracao: calibration (a bare number asks for the unit); minutos: free time (a bare number is minutes). */
+/** duracao: calibration; minutos: free time. Both ask the unit of "10" and of "2:20". */
 type InterpretKind = "dormir" | "acordar" | "duracao" | "minutos";
 
 /** POST /perfil/interpretar. When the answer is ambiguous, valor is null and the chat asks. */
@@ -52,6 +49,8 @@ export interface InterpretDto {
   opcoes?: string[];
   /** Duration without a unit ("10"): minutes, hours or days? */
   sem_unidade?: number;
+  /** Duration written as a clock ("2:20" -> [2, 20]): 2h20 or 2 min e 20 s? */
+  relogio?: [number, number];
 }
 
 const json = (body: unknown): RequestInit => ({ body: JSON.stringify(body) });

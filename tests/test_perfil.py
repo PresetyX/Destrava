@@ -9,7 +9,13 @@ from destrava.agents.supervisor import _horario_acordado
 from destrava.core import config, pomodoro
 from destrava.core.agenda_engine import gerar_blocos_sono
 from destrava.core.encaixe_pomodoro import encaixar_tarefas_pomodoro, periodo_acordado
-from destrava.core.horario import interpretar_duracao, interpretar_horario, numero_sem_unidade, opcoes_de_horario
+from destrava.core.horario import (
+    interpretar_duracao,
+    interpretar_horario,
+    numero_sem_unidade,
+    opcoes_de_horario,
+    relogio_sem_unidade,
+)
 
 EMAIL = "pessoa@exemplo.com"
 
@@ -143,7 +149,8 @@ def test_acordar_nunca_e_ambiguo(texto):
 @pytest.mark.parametrize(
     "texto, esperado",
     [("10", 10), ("3", 3), ("uns 3", 3), ("3,5", 3.5), ("dez", 10),
-     ("10 min", None), ("2h", None), ("1 dia", None), ("1:30", None), ("meia hora", None), ("não sei", None)],
+     ("10 min", None), ("2h", None), ("1 dia", None), ("1:30", None), ("meia hora", None), ("não sei", None),
+     ("20 s", None)],
 )
 def test_numero_sem_unidade(texto, esperado):
     assert numero_sem_unidade(texto) == esperado
@@ -172,9 +179,37 @@ def test_botoes_de_unidade_da_calibracao(cliente, botao, minutos):
     assert cliente.post("/perfil/interpretar", json={"texto": botao, "tipo": "duracao"}).json() == {"valor": minutos}
 
 
-@pytest.mark.parametrize("texto, minutos", [("50", 50), ("2", 2), ("1 hora", 60), ("1h30", 90)])
-def test_hora_livre_le_numero_solto_como_minutos(cliente, texto, minutos):
-    assert cliente.post("/perfil/interpretar", json={"texto": texto, "tipo": "minutos"}).json() == {"valor": minutos}
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [("2:20", (2, 20)), ("0:45", (0, 45)), ("uns 1:30", (1, 30)), ("10:05", (10, 5)),
+     ("2:20h", None), ("2:20 min", None), ("2h20", None), ("20", None), ("2:75", None), ("não sei", None)],
+)
+def test_relogio_sem_unidade(texto, esperado):
+    assert relogio_sem_unidade(texto) == esperado
+
+
+@pytest.mark.parametrize("tipo", ["duracao", "minutos"])
+def test_rota_pergunta_horas_ou_minutos_no_formato_de_relogio(cliente, tipo):
+    """"2:20" é 2h20 ou 2 min e 20 s? Calibração e hora livre perguntam do mesmo jeito."""
+    assert cliente.post("/perfil/interpretar", json={"texto": "2:20", "tipo": tipo}).json() == {
+        "valor": None, "relogio": [2, 20],
+    }
+
+
+def test_hora_livre_pergunta_a_unidade_do_numero_solto(cliente):
+    assert cliente.post("/perfil/interpretar", json={"texto": "50", "tipo": "minutos"}).json() == {
+        "valor": None, "sem_unidade": 50,
+    }
+
+
+@pytest.mark.parametrize("tipo", ["duracao", "minutos"])
+@pytest.mark.parametrize(
+    "botao, minutos",
+    [("2h20", 140), ("2 min e 20 s", 2), ("45 min", 45), ("45 s", 1), ("1h", 60), ("1 min", 1), ("50 min", 50),
+     ("50 horas", 3000), ("1 hora", 60), ("1h30", 90)],
+)
+def test_botoes_das_perguntas_de_duracao_tem_leitura_unica(cliente, tipo, botao, minutos):
+    assert cliente.post("/perfil/interpretar", json={"texto": botao, "tipo": tipo}).json() == {"valor": minutos}
 
 
 def test_calibracao_fica_no_perfil_da_conta_ativa():

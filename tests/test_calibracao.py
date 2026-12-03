@@ -57,7 +57,7 @@ def _criar_projeto_com_2_story_points():
         )
     )
     resposta = criar_projeto(
-        ProjetoRequest(texto="Projeto", prazo="2026-12-01"),
+        ProjetoRequest(texto="Projeto", prazo="2099-12-01"),
         request,
     )
 
@@ -75,16 +75,28 @@ def test_calibracao_define_os_minutos_de_cada_story_point():
     assert _criar_projeto_com_2_story_points() == 30
 
 
-def test_calibracao_aceita_perguntas_puladas():
+def test_nao_sei_usa_o_padrao_do_dataset():
+    # 3 respostas a 45 min/SP; as outras 7 em "Não sei" valem SP x 60 min.
     respostas = [None, *[45 * pontos for pontos in story_points_perguntas[1:4]], *[None] * 6]
+    minutos = sum(r if r is not None else 60 * p for r, p in zip(respostas, story_points_perguntas))
+    por_ponto = round(minutos / sum(story_points_perguntas))  # 3285 / 59 = 55,7 -> 56
 
     assert registrar_respostas_calibracao(respostas) == {"status": "sucesso"}
-    assert _criar_projeto_com_2_story_points() == 90
+    assert _criar_projeto_com_2_story_points() == 2 * por_ponto == 112
 
 
-def test_calibracao_exige_tres_respostas():
-    with pytest.raises(HTTPException, match="pelo menos 3"):
-        registrar_respostas_calibracao([30, 60, *[None] * 8])
+def test_calibracao_sem_nenhuma_resposta_usa_o_padrao():
+    # Sem mínimo: tudo "Não sei" conclui a calibração com 60 min por story point.
+    assert registrar_respostas_calibracao([None] * len(story_points_perguntas)) == {"status": "sucesso"}
+    assert _criar_projeto_com_2_story_points() == 120
+
+
+def test_uma_resposta_basta():
+    respostas = [None] * len(story_points_perguntas)
+    respostas[0] = 30 * story_points_perguntas[0]  # 30 min/SP numa tarefa de 3 SP
+
+    assert registrar_respostas_calibracao(respostas) == {"status": "sucesso"}
+    assert _criar_projeto_com_2_story_points() < 120
 
 
 @pytest.mark.parametrize(

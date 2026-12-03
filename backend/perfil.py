@@ -33,7 +33,13 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, StrictInt
 
 from destrava.core import config, pomodoro
-from destrava.core.horario import interpretar_duracao, interpretar_horario, numero_sem_unidade, opcoes_de_horario
+from destrava.core.horario import (
+    interpretar_duracao,
+    interpretar_horario,
+    numero_sem_unidade,
+    opcoes_de_horario,
+    relogio_sem_unidade,
+)
 
 router = APIRouter()
 
@@ -49,7 +55,6 @@ _PADRAO_MIN_FREE_SLOT = config.MIN_FREE_SLOT_MINUTOS_PADRAO
 
 SONO_MINIMO_HORAS = 3
 SONO_MAXIMO_HORAS = 14
-MINIMO_RESPOSTAS_CALIBRACAO = 3
 MINUTOS_SP_MINIMO = 5
 MINUTOS_SP_MAXIMO = 8 * 60
 MIN_FREE_SLOT_MINIMO = config.MIN_FREE_SLOT_MINUTOS_MINIMO
@@ -159,20 +164,18 @@ def horas_de_sono(dormir: time, acordar: time) -> float:
 def calcular_minutos_por_story_point(respostas: list[int | None], pontos: list[int]) -> float:
     """Minutos de trabalho por story point a partir das respostas de calibração.
 
-    Respostas puladas (None) ficam de fora. Para ser robusto a um chute muito
-    fora da curva, descarta as razões (minutos / pontos) mais de 3x acima ou
-    abaixo da mediana e usa a média ponderada pelos pontos (soma dos minutos /
-    soma dos pontos): tarefas grandes pesam mais que as de 1 ponto, cujo tempo
-    varia mais.
-
-    Raises:
-        ValueError: Menos de MINIMO_RESPOSTAS_CALIBRACAO respostas válidas.
+    "Não sei" (None) vale o padrão do dataset: os story points da tarefa vezes
+    o padrão de fábrica (60 min). Não há mínimo de respostas: com todas em
+    "Não sei", o resultado é o próprio padrão. Para ser robusto a um chute
+    muito fora da curva, descarta as razões (minutos / pontos) mais de 3x acima
+    ou abaixo da mediana e usa a média ponderada pelos pontos (soma dos minutos
+    / soma dos pontos): tarefas grandes pesam mais que as de 1 ponto, cujo
+    tempo varia mais.
     """
-    pares = [(r, p) for r, p in zip(respostas, pontos) if r is not None]
-    if len(pares) < MINIMO_RESPOSTAS_CALIBRACAO:
-        raise ValueError(
-            f"Responda pelo menos {MINIMO_RESPOSTAS_CALIBRACAO} perguntas para calibrar."
-        )
+    pares = [
+        (resposta if resposta is not None else ponto * _PADRAO_MINUTOS_SP, ponto)
+        for resposta, ponto in zip(respostas, pontos)
+    ]
     mediana = statistics.median(r / p for r, p in pares)
     filtrados = [(r, p) for r, p in pares if mediana / 3 <= r / p <= mediana * 3] or pares
     media = sum(r for r, _ in filtrados) / sum(p for _, p in filtrados)
@@ -332,14 +335,16 @@ def interpretar(corpo: InterpretarRequest) -> dict[str, Any]:
 
     Quando a resposta é ambígua, valor é null e vem o que o chat precisa perguntar:
         - sono: {"opcoes": ["10:00", "22:00"]} ("10" para dormir: manhã ou noite?)
-        - duracao: {"sem_unidade": 10} ("10": minutos, horas ou dias?)
+        - duracao e minutos: {"sem_unidade": 10} ("10": minutos, horas ou dias?)
+          ou {"relogio": [2, 20]} ("2:20": 2h20 ou 2 min e 20 s?)
     """
-    if corpo.tipo == "minutos":
-        return {"valor": interpretar_duracao(corpo.texto, numero_solto="minutos")}
-    if corpo.tipo == "duracao":
+    if corpo.tipo in ("duracao", "minutos"):
         numero = numero_sem_unidade(corpo.texto)
         if numero is not None:
             return {"valor": None, "sem_unidade": int(numero) if numero.is_integer() else numero}
+        relogio = relogio_sem_unidade(corpo.texto)
+        if relogio is not None:
+            return {"valor": None, "relogio": list(relogio)}
         return {"valor": interpretar_duracao(corpo.texto)}
     opcoes = opcoes_de_horario(corpo.texto, corpo.tipo)
     if len(opcoes) > 1:
