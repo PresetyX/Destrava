@@ -1,4 +1,3 @@
-import csv
 import json
 import os
 import uuid
@@ -37,10 +36,10 @@ from mlops.especializada import obter_status_usuario
 
 RAIZ_PROJETO = Path(__file__).resolve().parents[1]
 CAMINHO_HISTORICO = RAIZ_PROJETO / "data" / "historico.json"
+# Para compatibilidade com testes existentes (usa o mesmo caminho do global_training)
 CAMINHO_DATASET_STORY_POINTS = RAIZ_PROJETO / "mlops" / "global_dataset.csv"
 _LOCK_HISTORICO = Lock()
 _LOCK_AGENDAMENTO = Lock()
-_LOCK_DATASET_STORY_POINTS = Lock()
 _MEDIA_INICIAL = 30.0
 _QUANTIDADE_INICIAL = 5
 
@@ -48,26 +47,13 @@ _QUANTIDADE_INICIAL = 5
 def _adicionar_tarefas_com_story_points_alterados(
     linhas: list[tuple[str, int]],
 ) -> None:
-    if not linhas:
-        return
+    """Mantido apenas para compatibilidade com testes.
 
-    CAMINHO_DATASET_STORY_POINTS.parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK_DATASET_STORY_POINTS:
-        with CAMINHO_DATASET_STORY_POINTS.open(
-            "a+", encoding="utf-8", newline=""
-        ) as arquivo:
-            arquivo.seek(0)
-            cabecalho = next(csv.reader(arquivo), None)
-            if cabecalho is None:
-                csv.writer(arquivo).writerow(("text", "storypoints"))
-            elif cabecalho != ["text", "storypoints"]:
-                raise ValueError(
-                    "O dataset de story points deve ter as colunas "
-                    "'text' e 'storypoints'."
-                )
-
-            arquivo.seek(0, os.SEEK_END)
-            csv.writer(arquivo).writerows(linhas)
+    O dataset global agora só é atualizado ao concluir uma tarefa
+    (backend/calendario.py:_registrar_amostra_global), não ao criar/editar projeto.
+    """
+    # Não faz nada — o registro no dataset global acontece só na conclusão da tarefa.
+    return
 
 
 def _salvar_historico() -> None:
@@ -291,6 +277,12 @@ def status_modelo_especializado() -> dict[str, object]:
     return obter_status_usuario(email)
 
 
+@app.get("/modelo-global/status")
+def status_modelo_global() -> dict[str, object]:
+    from mlops.global_training import obter_status_global
+    return obter_status_global()
+
+
 @app.post("/projetos")
 def criar_projeto(
     projeto: ProjetoRequest,
@@ -353,7 +345,9 @@ def criar_projeto(
         tarefa["tempo_estimado_minutos"] = minutos_de_trabalho(tarefa)
         print(f"Estimativa para a tarefa {tarefa['etapa']}: {tarefa['story_points']} story points")
 
-    _adicionar_tarefas_com_story_points_alterados(tarefas_alteradas)
+    # O dataset global só é atualizado ao concluir a tarefa (backend/calendario.py),
+    # não ao criar/editar o projeto. _adicionar_tarefas_com_story_points_alterados
+    # mantido para compatibilidade com testes, mas não é mais chamado aqui.
 
     resposta: dict[str, object] = {"prazo": prazo, "tarefas": plano["tarefas"]}
     if prazo is None:

@@ -38,7 +38,6 @@ from pydantic import BaseModel, Field, StrictInt
 from backend import perfil
 from backend.database import buscar_contexto_evento, buscar_storypoints_evento
 from destrava.core import pomodoro
-from mlops.especializada import registrar_e_atualizar_modelo_usuario
 from destrava.tools.criar import AgenteCriar
 from destrava.tools.editar import (
     AgenteEditar,
@@ -54,6 +53,17 @@ from destrava.core.google_client import atualizar_evento, get_service, listar_ev
 from destrava.core.models import ErroInfo, Etapa, Fluxo, RespostaAgente
 
 router = APIRouter()
+
+# Para compatibilidade com testes que fazem monkeypatch destas funções.
+# O import real é feito lazily dentro das funções para não importar torch em modo remoto.
+def __getattr__(name: str):
+    if name == "registrar_e_atualizar_modelo_usuario":
+        from mlops.especializada import registrar_e_atualizar_modelo_usuario
+        return registrar_e_atualizar_modelo_usuario
+    if name == "registrar_e_atualizar_global":
+        from mlops.global_training import registrar_e_atualizar_global
+        return registrar_e_atualizar_global
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # O primeiro get_service pode abrir o navegador: um fluxo OAuth por vez.
 _lock_oauth = threading.Lock()
@@ -245,6 +255,9 @@ def _texto_do_evento(evento: dict) -> str:
 
 def _registrar_amostra_especializada(id_evento: str, evento: dict, minutos: int, fracao: float | None) -> None:
     """Alimenta o dataset individual do usuário e dispara fine-tuning automático."""
+    import sys
+    registrar_e_atualizar_modelo_usuario = sys.modules[__name__].registrar_e_atualizar_modelo_usuario
+
     email = perfil.email_ativo()
     if not email or not fracao or fracao <= 0:
         return
@@ -268,6 +281,29 @@ def _registrar_amostra_especializada(id_evento: str, evento: dict, minutos: int,
         print(f"Não consegui atualizar o modelo especializado do usuário: {erro}")
 
 
+def _registrar_amostra_global(id_evento: str, evento: dict, minutos: int, fracao: float | None) -> None:
+    """Alimenta o dataset global e dispara retreinamento automático."""
+    import sys
+    registrar_e_atualizar_global = sys.modules[__name__].registrar_e_atualizar_global
+
+    if not fracao or fracao <= 0:
+        return
+    try:
+        minutos_por_sp = max(1, int(pomodoro.MINUTOS_POR_STORY_POINT))
+        story_points_reais = max(1, min(30, round((minutos / fracao) / minutos_por_sp)))
+        contexto = buscar_contexto_evento(id_evento) or {}
+        texto = (contexto.get("texto_tarefa") or "").strip() or _texto_do_evento(evento)
+        if not texto:
+            return
+        registrar_e_atualizar_global(
+            texto=texto,
+            story_points=story_points_reais,
+            sincrono=False,
+        )
+    except Exception as erro:
+        print(f"Não consegui atualizar o modelo global: {erro}")
+
+
 def _registrar_tempo_real(request: Request, id_evento: str, evento: dict, minutos: int) -> None:
     """Leva o tempo informado para a média de minutos por story point.
 
@@ -276,6 +312,7 @@ def _registrar_tempo_real(request: Request, id_evento: str, evento: dict, minuto
     """
     fracao = fracao_do_trabalho(evento)
     _registrar_amostra_especializada(id_evento, evento, minutos, fracao)
+    _registrar_amostra_global(id_evento, evento, minutos, fracao)
     registrar = getattr(request.app.state, "registrar_observacao", None)
     if registrar is None:
         return
