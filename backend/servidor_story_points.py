@@ -74,6 +74,7 @@ class TarefaRequest(BaseModel):
 
 class StoryPointsRequest(BaseModel):
     tarefas: list[TarefaRequest] = Field(min_length=1, max_length=MAX_TAREFAS)
+    usuario: str | None = None
 
     @field_validator("tarefas")
     @classmethod
@@ -96,4 +97,6 @@ def saude(request: Request) -> dict[str, str]:
 def story_points(pedido: StoryPointsRequest, request: Request) -> dict[str, list[int]]:
     predictor = request.app.state.predictor
     tarefas = [tarefa.model_dump() for tarefa in pedido.tarefas]
+    if pedido.usuario:
+        return {"story_points": predictor.prever_lote(tarefas, usuario=pedido.usuario)}
     return {"story_points": predictor.prever_lote(tarefas)}

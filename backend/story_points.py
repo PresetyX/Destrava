@@ -49,9 +49,13 @@ class ErroStoryPoints(RuntimeError):
 
 
 class EstimadorStoryPoints(Protocol):
-    def prever(self, tarefa: Mapping[str, object]) -> int: ...
+    def prever(self, tarefa: Mapping[str, object], usuario: str | None = None) -> int: ...
 
-    def prever_lote(self, tarefas: Sequence[Mapping[str, object]]) -> list[int]: ...
+    def prever_lote(
+        self,
+        tarefas: Sequence[Mapping[str, object]],
+        usuario: str | None = None,
+    ) -> list[int]: ...
 
 
 def _limpar_texto(value: object) -> str:
@@ -104,6 +108,7 @@ class StoryPointsPredictor:
         self,
         model_path: Path = MODEL_PATH,
         embedding_model: str = EMBEDDING_MODEL,
+        dir_modelos_usuarios: Path | None = None,
     ) -> None:
         if not model_path.is_file():
             raise FileNotFoundError(
@@ -114,7 +119,11 @@ class StoryPointsPredictor:
         import torch
         from sentence_transformers import SentenceTransformer
 
+        from mlops.especializada import DIR_MODELOS_USUARIOS
+
         self._torch = torch
+        self._dir_modelos_usuarios = dir_modelos_usuarios or DIR_MODELOS_USUARIOS
+        self._modelos_usuarios: dict[str, tuple[float, torch.nn.Module]] = {}
         artifact = torch.load(model_path, map_location="cpu", weights_only=True)
         if not isinstance(artifact, dict) or "model_state_dict" not in artifact:
             raise TypeError(
@@ -129,6 +138,7 @@ class StoryPointsPredictor:
         if not isinstance(input_size, int) or input_size <= 0:
             raise ValueError("O artefato deve informar um input_size positivo.")
 
+        self._input_size = input_size
         self._model = _criar_mlp(input_size)
         self._model.load_state_dict(artifact["model_state_dict"])
         self._model.eval()
@@ -165,16 +175,52 @@ class StoryPointsPredictor:
     def dispositivo(self) -> str:
         return str(self._embedding_model.device)
 
-    def prever(self, tarefa: Mapping[str, object]) -> int:
-        return self.prever_lote([tarefa])[0]
+    def _obter_modelo_para_usuario(self, usuario: str | None):
+        """Retorna a MLP especializada do usuário (se existir) ou a global."""
+        if not usuario:
+            return self._model
+        from mlops.especializada import caminho_modelo_usuario
 
-    def prever_lote(self, tarefas: Sequence[Mapping[str, object]]) -> list[int]:
+        caminho = caminho_modelo_usuario(usuario, dir_modelos=self._dir_modelos_usuarios)
+        if caminho is None:
+            return self._model
+
+        try:
+            mtime = caminho.stat().st_mtime
+        except OSError:
+            return self._model
+
+        chave = str(caminho)
+        em_cache = self._modelos_usuarios.get(chave)
+        if em_cache is not None and em_cache[0] == mtime:
+            return em_cache[1]
+
+        try:
+            artefato = self._torch.load(caminho, map_location="cpu", weights_only=True)
+            modelo_usuario = _criar_mlp(self._input_size)
+            modelo_usuario.load_state_dict(artefato["model_state_dict"])
+            modelo_usuario.eval()
+        except Exception:
+            return self._model
+
+        self._modelos_usuarios[chave] = (mtime, modelo_usuario)
+        return modelo_usuario
+
+    def prever(self, tarefa: Mapping[str, object], usuario: str | None = None) -> int:
+        return self.prever_lote([tarefa], usuario=usuario)[0]
+
+    def prever_lote(
+        self,
+        tarefas: Sequence[Mapping[str, object]],
+        usuario: str | None = None,
+    ) -> list[int]:
         """Story points de várias tarefas com um único embedding em lote."""
         if not tarefas:
             return []
         torch = self._torch
         textos = [montar_texto(tarefa, self._max_chars) for tarefa in tarefas]
         with self._trava:
+            modelo = self._obter_modelo_para_usuario(usuario)
             embeddings = self._embedding_model.encode(
                 textos,
                 convert_to_tensor=True,
@@ -184,7 +230,7 @@ class StoryPointsPredictor:
             with torch.inference_mode():
                 reduced = (embeddings - self._pca_mean) @ self._pca_components.T
                 scaled = (reduced - self._scaler_mean) / self._scaler_scale
-                previsoes = self._model(scaled).reshape(-1)
+                previsoes = modelo(scaled).reshape(-1)
 
         return [max(1, round(float(torch.expm1(valor).item()))) for valor in previsoes]
 
@@ -215,10 +261,14 @@ class StoryPointsRemoto:
             transport=transport,
         )
 
-    def prever(self, tarefa: Mapping[str, object]) -> int:
-        return self.prever_lote([tarefa])[0]
+    def prever(self, tarefa: Mapping[str, object], usuario: str | None = None) -> int:
+        return self.prever_lote([tarefa], usuario=usuario)[0]
 
-    def prever_lote(self, tarefas: Sequence[Mapping[str, object]]) -> list[int]:
+    def prever_lote(
+        self,
+        tarefas: Sequence[Mapping[str, object]],
+        usuario: str | None = None,
+    ) -> list[int]:
         """
         Raises:
             ErroStoryPoints: Servidor fora do ar, chave recusada, tempo esgotado
@@ -226,7 +276,11 @@ class StoryPointsRemoto:
         """
         if not tarefas:
             return []
-        corpo = {"tarefas": [{campo: str(t[campo]) for campo in CAMPOS_TAREFA} for t in tarefas]}
+        corpo: dict[str, object] = {
+            "tarefas": [{campo: str(t[campo]) for campo in CAMPOS_TAREFA} for t in tarefas]
+        }
+        if usuario:
+            corpo["usuario"] = usuario
         try:
             resposta = self._cliente.post("/story-points", json=corpo)
         except httpx.TimeoutException as erro:

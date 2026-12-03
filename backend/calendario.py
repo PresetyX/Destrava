@@ -36,7 +36,9 @@ from googleapiclient.errors import HttpError
 from pydantic import BaseModel, Field, StrictInt
 
 from backend import perfil
-from backend.database import buscar_storypoints_evento
+from backend.database import buscar_contexto_evento, buscar_storypoints_evento
+from destrava.core import pomodoro
+from mlops.especializada import registrar_e_atualizar_modelo_usuario
 from destrava.tools.criar import AgenteCriar
 from destrava.tools.editar import (
     AgenteEditar,
@@ -234,18 +236,51 @@ def concluir(id_evento: str, corpo: ConcluirRequest, request: Request) -> dict:
     return _envelope_sucesso("tarefa_concluida", {"evento": evento})
 
 
+def _texto_do_evento(evento: dict) -> str:
+    titulo = (evento.get("summary") or "").removeprefix("[Destrava]").strip()
+    descricao = (evento.get("description") or "").strip()
+    partes = [p for p in (titulo, descricao) if p]
+    return ". ".join(partes)
+
+
+def _registrar_amostra_especializada(id_evento: str, evento: dict, minutos: int, fracao: float | None) -> None:
+    """Alimenta o dataset individual do usuário e dispara fine-tuning automático."""
+    email = perfil.email_ativo()
+    if not email or not fracao or fracao <= 0:
+        return
+    try:
+        minutos_por_sp = max(1, int(pomodoro.MINUTOS_POR_STORY_POINT))
+        story_points_reais = max(1, min(30, round((minutos / fracao) / minutos_por_sp)))
+        contexto = buscar_contexto_evento(id_evento) or {}
+        texto = (contexto.get("texto_tarefa") or "").strip() or _texto_do_evento(evento)
+        if not texto:
+            return
+        privado = evento.get("extendedProperties", {}).get("private", {})
+        projeto_id = contexto.get("projeto_id") or privado.get("meta") or id_evento
+        registrar_e_atualizar_modelo_usuario(
+            email=email,
+            texto=texto,
+            story_points=story_points_reais,
+            projeto_id=str(projeto_id),
+            evento_id=id_evento,
+        )
+    except Exception as erro:
+        print(f"Não consegui atualizar o modelo especializado do usuário: {erro}")
+
+
 def _registrar_tempo_real(request: Request, id_evento: str, evento: dict, minutos: int) -> None:
     """Leva o tempo informado para a média de minutos por story point.
 
     Sem story points guardados (ou sem saber o tamanho da parte) nada é
     registrado. Uma falha aqui não desfaz a conclusão, que já está na agenda.
     """
+    fracao = fracao_do_trabalho(evento)
+    _registrar_amostra_especializada(id_evento, evento, minutos, fracao)
     registrar = getattr(request.app.state, "registrar_observacao", None)
     if registrar is None:
         return
     try:
         story_points = buscar_storypoints_evento(id_evento)
-        fracao = fracao_do_trabalho(evento)
         if story_points and story_points > 0 and fracao:
             registrar(minutos / (story_points * fracao))
     except Exception as erro:

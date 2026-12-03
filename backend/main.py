@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
@@ -31,6 +32,7 @@ from backend.database import (
     inicializar_banco_eventos,
     salvar_storypoints_eventos,
 )
+from mlops.especializada import obter_status_usuario
 
 
 RAIZ_PROJETO = Path(__file__).resolve().parents[1]
@@ -260,8 +262,33 @@ def confirmar_agendamento(
 
         dados = resultado.get("dados")
         eventos_criados = dados.get("eventos_criados", []) if isinstance(dados, dict) else []
-        salvar_storypoints_eventos(eventos_criados)
+        projeto_id = uuid.uuid4().hex[:12] if eventos_criados else None
+        salvar_storypoints_eventos(eventos_criados, projeto_id=projeto_id)
         return resultado
+
+
+def _prever_lote_para_usuario(
+    predictor: EstimadorStoryPoints,
+    tarefas: list[dict[str, Any]],
+    usuario: str | None,
+) -> list[int]:
+    if not usuario:
+        return predictor.prever_lote(tarefas)
+    try:
+        return predictor.prever_lote(tarefas, usuario=usuario)
+    except TypeError:
+        return predictor.prever_lote(tarefas)
+
+
+@app.get("/modelo-especializado/status")
+def status_modelo_especializado() -> dict[str, object]:
+    email = perfil.email_ativo()
+    if not email:
+        raise HTTPException(
+            status_code=401,
+            detail="Entre com sua conta Google para consultar o modelo especializado.",
+        )
+    return obter_status_usuario(email)
 
 
 @app.post("/projetos")
@@ -308,7 +335,9 @@ def criar_projeto(
     predictor: EstimadorStoryPoints = request.app.state.story_points_predictor
     try:
         # Um pedido só para o plano inteiro (no modo remoto, uma ida à rede).
-        estimativas = predictor.prever_lote(plano["tarefas"])
+        estimativas = _prever_lote_para_usuario(
+            predictor, plano["tarefas"], perfil.email_ativo()
+        )
     except ErroStoryPoints as erro:
         # Servidor de IA fora do ar, chave recusada etc.
         raise HTTPException(status_code=503, detail=str(erro)) from erro
