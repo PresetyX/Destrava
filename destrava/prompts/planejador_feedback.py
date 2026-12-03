@@ -13,9 +13,6 @@ from destrava.prompts.planejador import REGRAS_CAMPOS, REGRAS_ESCOPO
 _INTRO_REFAZER = """
 Você é o Planejador do Destrava.
 O usuário pediu para ajustar UMA etapa do plano e explicou o que não ficou bom.
-Altere SOMENTE os campos que o FEEDBACK critica. Copie os outros campos da
-ETAPA ORIGINAL exatamente como estão, palavra por palavra.
-Mantenha o número da etapa e não altere as demais etapas do PLANO.
 """
 
 _REGRAS_REFAZER = """
@@ -27,6 +24,9 @@ AO REFAZER:
 - Se o FEEDBACK disser que a etapa ficou grande, reduza o escopo dela; não a
   divida em várias tarefas.
 - Não remova funcionalidades pedidas na ENTRADA que nenhuma outra etapa entrega.
+- Altere SOMENTE os campos que o FEEDBACK aponta. Copie os outros campos da
+  ETAPA ORIGINAL exatamente como estão, palavra por palavra.
+  Mantenha o número da etapa e não altere as demais etapas do PLANO.
 - Mantenha o que o FEEDBACK não criticou.
 - Ajuste os story_points ao novo tamanho da etapa.
 """
@@ -44,12 +44,18 @@ CADA TAREFA:
   se perder.
 """
 
-_SAIDA_ETAPA = """Exemplo (só mostra o formato; o conteúdo vem do PLANO e do FEEDBACK):
+_SAIDA_ETAPA = """Exemplos (só mostra o formato; o conteúdo vem do PLANO e do FEEDBACK):
 ETAPA ORIGINAL:
 {{"etapa": 2, "titulo": "Listagem", "objetivo": "O paciente consulta a lista das suas consultas futuras.", "entregaveis": "tela de listagem, rota GET /consultas, ordenação por data", "demonstracao": "agendar duas consultas e ver as duas na lista", "dependencia": 1, "story_points": 2}}
 FEEDBACK: "o título está genérico"
 Saída (só o título mudou; o resto foi copiado):
 {{"etapa": 2, "titulo": "Paciente vê as consultas marcadas", "objetivo": "O paciente consulta a lista das suas consultas futuras.", "entregaveis": "tela de listagem, rota GET /consultas, ordenação por data", "demonstracao": "agendar duas consultas e ver as duas na lista", "dependencia": 1, "story_points": 2}}
+
+ETAPA ORIGINAL:
+{{"etapa": 4, "titulo": "Dividir os dados e definir as métricas.", "objetivo": "criar uma avaliação justa e reutilizável para todos os modelos", "entregaveis": "divisão estratificada em treino (60%), validação (20%) e teste (20%) com semente fixa, regra de que o teste só é usado uma vez no final, utilizar métricas adequadas.", "dependencia": 4, "story_points": 2}}
+FEEDBACK: "o entregável não está claro, quais são as métricas para utilizar?"
+Saída (só o entregável mudou; o resto foi copiado):
+{{"etapa": 4, "titulo": "Dividir os dados e definir as métricas.", "objetivo": "criar uma avaliação justa e reutilizável para todos os modelos", "entregaveis": "divisão estratificada em treino (60%), validação (20%) e teste (20%) com semente fixa, regra de que o teste só é usado uma vez no final, função de avaliação com acurácia, precisão, revocação e F1 por classe e matriz de confusão.", "dependencia": 4, "story_points": 2}}
 """
 
 _DEPOIS_REFAZER = """
