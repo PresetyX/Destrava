@@ -285,7 +285,9 @@ Código: `destrava/agents/supervisor.py`. Prompt: `destrava/prompts/supervisor.p
 | Método | Entrada | Uso |
 |---|---|---|
 | `executar(pedido)` | Texto livre do chat | `backend/chat.py` (`/chat/stream`) |
-| `confirmar_evento(confirmado)` | `bool` | Botões Sim/Não para um evento avulso |
+| `confirmar_evento(confirmado, valores=None)` | `bool` e `{"inicio", "fim"}` opcionais | Confirmar/Cancelar do cartão de um evento avulso; `valores` corrige dia e horário |
+| `confirmar_consulta(confirmado, valores=None)` | Idem | Cartão da consulta (só com `confirmar_visualizacao = True`, ligado no chat web) |
+| `_confirmar_operacao_evento(confirmado, valores=None)` | Idem | Cartão de edição (com `valores`) ou exclusão |
 | `preparar_agendamento(prazo, tarefas)` | Prazo `AAAA-MM-DD` e tarefas do Planejador | `POST /projetos/agendar` |
 | `confirmar_agendamento(confirmado)` | `bool` | `POST /projetos/agendar/confirmar` |
 | `interpretar_prazo(texto)` | Texto | Devolve `date` ou `None` (`core/prazo.py`, sem LLM) |
@@ -426,7 +428,7 @@ Com `CHAVE_API_IA` definida, toda rota exceto `/saude` exige o cabeçalho `X-API
 
 ### 4.2 Resposta de `POST /projetos`
 
-Entrada: `{"texto": "...", "prazo"?: "AAAA-MM-DD", "modelo"?: "<id do seletor>"}`. Sem `prazo`, ele é lido do texto; sem prazo nenhum, o Planejador recebe um provisório de 30 dias.
+Entrada: `{"texto": "...", "prazo"?: "AAAA-MM-DD", "modelo"?: "<id do seletor>"}`. O chat **sempre** manda `prazo`: antes de planejar, ele mostra um campo de data obrigatório (calendário), pré-preenchido com o prazo lido do texto por `POST /prazos/interpretar` ("Detectamos 23/12/2026, confira"), e o Planejador recebe a data confirmada nesse campo, mesmo que o texto diga outra. Enquanto o campo espera, o chat fica bloqueado: a pessoa envia a data ou clica em **Cancelar** (o projeto não é planejado). `prazo` fora do formato ou no passado devolve 422 e o Planejador não é chamado. Sem `prazo` (outros clientes da API), ele é lido do texto; sem prazo nenhum, o Planejador recebe um provisório de 30 dias.
 
 ```json
 {

@@ -355,13 +355,13 @@ Na primeira vez que uma conta abre o chat, a IA faz três rodadas de perguntas a
 
 1. **Sono:** que horas a pessoa dorme e acorda (texto livre: "11 da noite", "meia-noite", "7h30"). Fica salvo na conta (`PUT /perfil/sono`) e substitui `HORARIO_DORMIR`/`HORARIO_ACORDAR` do `config.py`: nada é agendado nesse período, inclusive para quem dorme depois da meia-noite.
 2. **Hora livre:** o tempo mínimo de uma brecha na agenda para ela contar como horário livre (botões 15 min, 30 min, 45 min, 1 hora, ou qualquer valor de 10 a 240 min em texto livre). Fica salvo na conta (`PUT /perfil/hora-livre`, campo `min_free_slot_minutes`) e substitui `DURACAO_MINIMA_LIVRE` do `config.py`: brechas menores não aparecem como livres nem recebem tarefas do planejador. Contas que nunca responderam (ou que responderam "pular") ficam com 30 min.
-3. **Calibração dos story points:** as 10 tarefas de `GET /calibracao` (story points conhecidos, de 1 a 13). Para cada uma a pessoa diz quanto tempo levaria ("2h", "90 min", "1 dia") ou responde "pular". O backend descarta respostas mais de 3x fora da mediana e usa a média ponderada pelos pontos; o resultado vira o tempo de cada story point da conta (sem calibração, 60 min). Mínimo de 3 respostas.
+3. **Calibração dos story points:** as 10 tarefas de `GET /calibracao` (story points conhecidos, de 1 a 13). Para cada uma a pessoa diz quanto tempo levaria ("2h", "90 min", "1 dia") ou usa os botões **Não sei** ou **Pular** (fazem o mesmo). Eles valem o padrão do dataset (story points da tarefa x 60 min), e não há mínimo de respostas: só pulando, a calibração termina com 60 min por story point. Na calibração e na hora livre, o chat não adivinha a unidade: um número solto ("10") faz perguntar se são minutos, horas (ou dias, na calibração), e um tempo no formato de relógio ("2:20") faz perguntar se são 2 horas e 20 minutos ou 2 minutos e 20 segundos. O backend descarta respostas mais de 3x fora da mediana e usa a média ponderada pelos pontos; o resultado vira o tempo de cada story point da conta.
 
 Depois, "configurar sono", "configurar hora livre" e "calibrar" no chat refazem cada rodada; as mesmas opções ficam no menu da conta (canto superior direito), junto com **Restaurar padrões** (`POST /perfil/restaurar`: sono 22h-6h, hora livre 30 min e 60 min por story point, sem refazer as perguntas iniciais). O perfil fica em `data/perfis.json` (por e-mail); a migração para banco de dados está pendente (TODO em `backend/perfil.py`).
 
 ### Chat com o Supervisor
 
-O chat (`POST /chat/stream`, resposta em NDJSON) consulta horários livres, eventos marcados e conflitos, e cria, edita ou exclui eventos. Toda escrita na agenda pede confirmação pelos botões **Sim/Não** (`POST /chat/confirmar`). O seletor do chat oferece três modelos: Gemma 4 E2B (leve, padrão), Gemma 4 12B e Gemma 4 26B A4B.
+O chat (`POST /chat/stream`, resposta em NDJSON) consulta horários livres, eventos marcados e conflitos, e cria, edita ou exclui eventos. Antes de consultar, criar, editar ou excluir, o chat mostra um cartão de confirmação com o que entendeu ("Detectamos 03/12/2026, 14:00–16:00, confira"): o período da consulta e o dia e o horário do evento ficam em campos editáveis, e o chat fica bloqueado até a resposta (`POST /chat/confirmar`, com os valores corrigidos). A edição só mostra o calendário quando muda o horário (mudar só título, descrição ou local mostra apenas as mudanças) e a exclusão mostra só o evento. Os botões são **Agendar** / **Cancelar** na criação e **Confirmar** / **Cancelar** nas outras. Se o horário cair em outro evento, o cartão avisa a sobreposição e a pessoa decide se agenda (ou salva) mesmo assim; horário no passado ou no sono faz o cartão voltar com o motivo. No projeto, o plano é respondido com **Confirmar plano** / **Cancelar plano** e a prévia na agenda com **Agendar** / **Cancelar**. O seletor do chat oferece três modelos: Gemma 4 E2B (leve, padrão), Gemma 4 12B e Gemma 4 26B A4B.
 
 ### Planejar um projeto
 
@@ -409,7 +409,7 @@ Todas as rotas estão em [`docs/api.md`](docs/api.md). Resumo:
 | `POST /calendar/events`, `PUT /calendar/events/{id}`, `DELETE /calendar/events/{id}` | Agentes Criar, Editar e Excluir |
 | `POST /calendar/events/{id}/concluir` | Conclui uma etapa do plano e atualiza a média de minutos por story point |
 | `POST /chat/stream` | Chat com o Supervisor (NDJSON: `status`, `token`, `acao_agenda`, `sugerir_painel_manual`, `pedir_projeto`, `fim_conversa`) |
-| `POST /chat/confirmar`, `POST /chat/reiniciar` | Botões Sim/Não; limpa confirmações pendentes |
+| `POST /chat/confirmar`, `POST /chat/reiniciar` | Confirmar/Cancelar do cartão (ou Sim/Não); limpa confirmações pendentes |
 | `POST /projetos` | Planejador + story points (`prazo` opcional) |
 | `POST /prazos/interpretar` | Lê um prazo em texto ("até amanhã", "20/12") |
 | `POST /projetos/agendar`, `POST /projetos/agendar/confirmar` | Classifica o prazo, mostra a prévia e cria os eventos |
