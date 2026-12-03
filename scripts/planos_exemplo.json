@@ -1,0 +1,119 @@
+[
+  {
+    "projeto": "Construir uma API de cadastro de alunos com nome, RA e email. Permitir cadastrar, listar, atualizar e excluir alunos.",
+    "prazo": "2026-12-20",
+    "tarefas": [
+      {
+        "etapa": 1,
+        "titulo": "Cadastrar um aluno pela API",
+        "objetivo": "O sistema passa a registrar um aluno com nome, RA e email.",
+        "entregaveis": "rota POST /alunos, validação de nome, RA e email obrigatórios, tabela de alunos",
+        "demonstracao": "enviar o aluno Ana, RA 12345, ana@email.com e receber o aluno criado com seu id; enviar outro sem email e receber a mensagem de campo obrigatório",
+        "story_points": 3,
+        "dependencias": []
+      },
+      {
+        "etapa": 2,
+        "titulo": "Listar os alunos cadastrados",
+        "objetivo": "O sistema devolve todos os alunos já cadastrados.",
+        "entregaveis": "rota GET /alunos",
+        "demonstracao": "cadastrar Ana e Bruno e receber os dois na listagem",
+        "story_points": 1,
+        "dependencias": [1]
+      },
+      {
+        "etapa": 3,
+        "titulo": "Atualizar e excluir um aluno",
+        "objetivo": "O sistema permite corrigir os dados de um aluno e removê-lo.",
+        "entregaveis": "rota PUT /alunos/{id}, rota DELETE /alunos/{id}, resposta de aluno não encontrado",
+        "demonstracao": "trocar o email de Ana para ana.silva@email.com, ver o novo email na listagem, excluir Bruno e ver que ele sumiu da listagem",
+        "story_points": 5,
+        "dependencias": [2]
+      },
+      {
+        "etapa": 4,
+        "titulo": "Testes, documentação e entrega",
+        "objetivo": "A API fica testada, documentada e pronta para entrega.",
+        "entregaveis": "testes automatizados das rotas, documentação das rotas, instruções de uso",
+        "demonstracao": "rodar os testes e ver todos passarem; seguir as instruções e cadastrar um aluno do zero",
+        "story_points": 2,
+        "dependencias": [3]
+      }
+    ]
+  },
+  {
+    "projeto": "Construir um sistema de biblioteca com cadastro de livros, cadastro de leitores, empréstimos e devoluções.",
+    "prazo": "2027-01-15",
+    "tarefas": [
+      {
+        "etapa": 1,
+        "titulo": "Bibliotecário cadastra e vê os livros",
+        "objetivo": "O bibliotecário registra livros com título e autor e vê a lista do acervo.",
+        "entregaveis": "tela de cadastro de livros, tela de listagem de livros, tabela de livros",
+        "demonstracao": "cadastrar Dom Casmurro, de Machado de Assis, e vê-lo na lista do acervo",
+        "story_points": 3,
+        "dependencias": []
+      },
+      {
+        "etapa": 2,
+        "titulo": "Bibliotecário cadastra e vê os leitores",
+        "objetivo": "O bibliotecário registra leitores com nome e telefone e vê a lista de leitores.",
+        "entregaveis": "tela de cadastro de leitores, tela de listagem de leitores, tabela de leitores",
+        "demonstracao": "cadastrar a leitora Carla e vê-la na lista de leitores",
+        "story_points": 3,
+        "dependencias": []
+      },
+      {
+        "etapa": 3,
+        "titulo": "Bibliotecário registra um empréstimo e uma devolução",
+        "objetivo": "O bibliotecário empresta um livro a um leitor, registra a devolução e acompanha quais livros estão emprestados.",
+        "entregaveis": "tela de empréstimo, tela de devolução, tabela de empréstimos, bloqueio de livro já emprestado, situação do livro na listagem",
+        "demonstracao": "emprestar Dom Casmurro para Carla, tentar emprestá-lo de novo e ver a mensagem de livro indisponível, registrar a devolução e ver o livro disponível na lista",
+        "story_points": 8,
+        "dependencias": [1, 2]
+      },
+      {
+        "etapa": 4,
+        "titulo": "Testes, documentação e entrega",
+        "objetivo": "O sistema fica testado, documentado e pronto para entrega.",
+        "entregaveis": "testes automatizados de empréstimo e devolução, manual de uso",
+        "demonstracao": "rodar os testes e ver todos passarem; seguir o manual e fazer um empréstimo do zero",
+        "story_points": 2,
+        "dependencias": [3]
+      }
+    ]
+  },
+  {
+    "projeto": "Construir um programa de terminal que leia um CSV de notas e gere um relatório com a média de cada aluno.",
+    "prazo": "2026-12-12",
+    "tarefas": [
+      {
+        "etapa": 1,
+        "titulo": "Ler o CSV e mostrar a média de cada aluno",
+        "objetivo": "O usuário informa um arquivo CSV de notas e vê a média de cada aluno no terminal.",
+        "entregaveis": "menu no terminal, função de leitura do CSV, função de cálculo da média",
+        "demonstracao": "informar um CSV com Ana (8 e 6) e Bruno (5 e 9) e ver Ana 7,0 e Bruno 7,0 no terminal",
+        "story_points": 3,
+        "dependencias": []
+      },
+      {
+        "etapa": 2,
+        "titulo": "Gerar o relatório em arquivo",
+        "objetivo": "O usuário salva o relatório de médias em um arquivo.",
+        "entregaveis": "opção de salvar no menu, função de gravação do relatório",
+        "demonstracao": "escolher salvar, abrir o arquivo gerado e ver as médias de Ana e Bruno",
+        "story_points": 2,
+        "dependencias": [1]
+      },
+      {
+        "etapa": 3,
+        "titulo": "Testes, documentação e entrega",
+        "objetivo": "O programa fica testado, documentado e pronto para entrega.",
+        "entregaveis": "testes da leitura e do cálculo, instruções de uso",
+        "demonstracao": "rodar os testes e ver todos passarem; seguir as instruções e gerar um relatório do zero",
+        "story_points": 1,
+        "dependencias": [2]
+      }
+    ]
+  }
+]
