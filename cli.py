@@ -397,7 +397,20 @@ def rodar_projeto(texto: str | None = None) -> bool:
             print(f"[erro] Falha ao preparar o agendamento: {erro}")
             return True
 
+        if previa.get("status") == "autorizacao_dia_inteiro":
+
+            print(f"\n{previa.get('mensagem', '')}")
+
+            autorizado = _perguntar_sim_ou_nao(
+                "Permitir dias ocupados? (sim/não): "
+            )
+
+            previa = supervisor.confirmar_autorizacao_dia_inteiro(
+                autorizado
+            )
+
         print(f"\n{previa.get('mensagem', '')}")
+
         if previa.get("status") != "confirmacao":
             return True
         _mostrar_eventos(previa["dados"]["eventos"])
@@ -417,6 +430,8 @@ def rodar_projeto(texto: str | None = None) -> bool:
     except _Sair:
         # Não deixa uma prévia pendurada no Supervisor compartilhado.
         supervisor.cronograma_pendente = None
+        supervisor.autorizacao_dia_inteiro_pendente = None
+        supervisor.dias_inteiros_autorizados = []
         return False
 
 

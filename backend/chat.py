@@ -213,6 +213,8 @@ def zerar_supervisor(supervisor: AgenteSupervisor) -> None:
     supervisor.evento_pendente = None
     supervisor.cronograma_pendente = None
     supervisor.operacao_pendente = None
+    supervisor.autorizacao_dia_inteiro_pendente = None
+    supervisor.dias_inteiros_autorizados = []
 
 
 @router.post("/chat/reiniciar", status_code=204)

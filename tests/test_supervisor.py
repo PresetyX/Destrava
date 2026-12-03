@@ -255,7 +255,7 @@ def test_consulta_do_planejador_mantem_visualizacao_de_horarios_livres():
     visualizador = MagicMock()
     visualizador.executar_json.return_value = {
         "status": "sucesso",
-        "dados": {"livres": [], "total_minutos_livres": 0},
+        "dados": {"livres": [], "total_minutos_livres": 0, "ocupados": []},
     }
     prazo = (datetime.now(config.FUSO).date() + timedelta(days=3)).isoformat()
     supervisor = AgenteSupervisor(visualizador=visualizador)
@@ -267,8 +267,7 @@ def test_consulta_do_planejador_mantem_visualizacao_de_horarios_livres():
 
     assert resposta["status"] == "sucesso"
     visualizador.executar_json.assert_called_once()
-    assert visualizador.executar_json.call_args.kwargs == {}
-
+    assert visualizador.executar_json.call_args.kwargs == {    "incluir_ocupados": True}
 
 # TESTE 2 - Verifica pedidos sem informações suficientes.
 def test_pedido_ambiguo_nao_consulta_google():

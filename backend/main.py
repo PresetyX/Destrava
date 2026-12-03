@@ -215,6 +215,19 @@ def agendar_projeto(
         supervisor.evento_pendente = None
         return supervisor.preparar_agendamento(corpo.prazo, corpo.tarefas)
 
+@app.post("/projetos/agendar/autorizar-dia-inteiro")
+def autorizar_dia_inteiro(
+    corpo: ConfirmarAgendamentoRequest,
+    request: Request,
+) -> dict:
+
+    supervisor: AgenteSupervisor = request.app.state.supervisor
+
+    with _LOCK_AGENDAMENTO:
+        return supervisor.confirmar_autorizacao_dia_inteiro(
+            corpo.confirmado
+        )
+
 
 @app.post("/projetos/agendar/confirmar")
 def confirmar_agendamento(

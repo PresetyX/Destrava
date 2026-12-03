@@ -135,10 +135,11 @@ export interface ScheduleSlotDto {
 }
 
 export interface SchedulePreviewDto {
-  status: "confirmacao" | "erro" | "esclarecimento";
+  status: "confirmacao" | "erro" | "esclarecimento" | "autorizacao_dia_inteiro";
   mensagem: string;
   classificacao?: DeadlineClass;
-  dados?: { classificacao?: DeadlineClass; eventos?: ScheduleSlotDto[] };
+  dados?: { classificacao?: DeadlineClass; eventos?: ScheduleSlotDto[]; classificacao_original?: DeadlineClass; classificacao_alternativa?: DeadlineClass; 
+  dias_ocupados?: ScheduleSlotDto[]; };
 }
 
 export interface ScheduleResultDto {
@@ -157,6 +158,19 @@ export const scheduleService = {
       }),
       signal,
     });
+  },
+  authorizeAllDay(
+    confirmed: boolean,
+    signal?: AbortSignal
+  ): Promise<SchedulePreviewDto> {
+    return request<SchedulePreviewDto>(
+      "/projetos/agendar/autorizar-dia-inteiro",
+      {
+        method: "POST",
+        body: JSON.stringify({ confirmado: confirmed }),
+        signal,
+      }
+    );
   },
   confirm(confirmed: boolean, signal?: AbortSignal): Promise<ScheduleResultDto> {
     return request<ScheduleResultDto>("/projetos/agendar/confirmar", {

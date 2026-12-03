@@ -21,7 +21,7 @@ import type { ModelId, ProjectPlan } from "@/lib/types";
 import { toCalendarEvent } from "./contracts";
 import { ApiError } from "./http";
 import type { InferenceChunk } from "./inference-service";
-import { NOT_UNDERSTOOD, projectService, scheduleService } from "./project-service";
+import { NOT_UNDERSTOOD, projectService, scheduleService, type SchedulePreviewDto } from "./project-service";
 
 /** Project planned without a deadline: the next message should bring it. */
 let pendingProject: { description: string; draft: ProjectPlan } | null = null;
@@ -34,6 +34,7 @@ let pendingSchedule: { plan: ProjectPlan; goal: string } | null = null;
 
 /** Preview of the calendar slots shown; waiting for the final "Sim" to create them. */
 let awaitingConfirm = false;
+let awaitingAllDayAuthorization = false;
 
 export function resetProjectPlanner(): void {
   pendingProject = null;
@@ -41,6 +42,7 @@ export function resetProjectPlanner(): void {
   pendingSchedule = null;
   if (awaitingConfirm) void scheduleService.confirm(false).catch(() => undefined);
   awaitingConfirm = false;
+  awaitingAllDayAuthorization = false; 
 }
 
 /** Called when the backend answers "não entendi" and asks for a project (NDJSON "pedir_projeto"). */
@@ -255,6 +257,26 @@ async function* previewSchedule(
   const preview = await scheduleService.preview(plan, signal);
   // Cleared only after the backend answered: a failed request can be retried.
   pendingSchedule = null;
+  yield* showSchedulePreview(preview);
+}
+
+function* showSchedulePreview(
+  preview: SchedulePreviewDto
+): Generator<InferenceChunk> {
+
+  if (preview.status === "autorizacao_dia_inteiro") {
+
+    awaitingAllDayAuthorization = true;
+
+    yield {
+      type: "token",
+      value: preview.mensagem
+    };
+
+    yield { type: "confirmation_request" };
+
+    return;
+  }
   const slots = preview.dados?.eventos ?? [];
   const kind = preview.classificacao ?? preview.dados?.classificacao;
   const heading = kind ? `**${CLASS_LABEL[kind]}.** ` : "";

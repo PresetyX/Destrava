@@ -273,6 +273,37 @@ def bloco_bloqueia(
 
     return transparencia != "transparent"
 
+def calcular_livres_com_excecoes(
+    ocupados: list[Bloco],
+    inicio: datetime,
+    fim: datetime,
+    ids_dia_inteiro_ignorados: set[str],
+    duracao_minima: timedelta | None = None
+) -> list[HorarioLivre]:
+
+    blocos_que_bloqueiam = []
+
+    for bloco in ocupados:
+
+        if not bloco_bloqueia(bloco.tipo, bloco.transparencia):
+            continue
+
+        if (
+            bloco.tipo == "dia_inteiro"
+            and bloco.id
+            and bloco.id in ids_dia_inteiro_ignorados
+        ):
+            continue
+
+        blocos_que_bloqueiam.append(bloco)
+
+    return calcular_horarios_livres(
+        blocos_que_bloqueiam,
+        inicio,
+        fim,
+        duracao_minima
+    )
+
 def montar_visualizacao(
     eventos: list[dict],
     inicio: datetime,
