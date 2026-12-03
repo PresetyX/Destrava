@@ -19,3 +19,7 @@ __pycache__/
 # RAG: cópia local dos índices
 .rag_indices/
 consentimento.json
+
+# Datasets e modelos especializados gerados por usuário em tempo de execução
+mlops/usuarios/
+modelos/usuarios/

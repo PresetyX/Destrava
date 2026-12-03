@@ -1,11 +1,20 @@
 """POST /projetos lê o prazo do texto, e POST /prazos/interpretar lê uma resposta curta."""
 
+import csv
 from datetime import datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 import backend.main as main
 from destrava.core import config
+
+
+@pytest.fixture(autouse=True)
+def dataset_story_points_temporario(tmp_path, monkeypatch):
+    caminho_dataset = tmp_path / "global_dataset.csv"
+    monkeypatch.setattr(main, "CAMINHO_DATASET_STORY_POINTS", caminho_dataset)
+    return caminho_dataset
 
 
 class PlanejadorQueGuardaOPrazo:
@@ -63,6 +72,88 @@ def test_prazo_que_ja_passou_da_422():
     resposta = cliente.post("/projetos", json={"texto": "app até 2020-01-01"})
     assert resposta.status_code == 422
     assert "já passou" in resposta.json()["detail"]
+
+
+def test_adiciona_ao_dataset_somente_tarefas_com_story_points_alterados(
+    dataset_story_points_temporario,
+):
+    dataset_story_points_temporario.write_text(
+        "text,storypoints\nExistente,2\n",
+        encoding="utf-8",
+    )
+    tarefas = [
+        {
+            "etapa": 1,
+            "titulo": "Cadastro",
+            "objetivo": "Permitir criar contas",
+            "entregaveis": "Endpoint de cadastro",
+            "demonstracao": "Criar uma conta e entrar",
+            "dependencia": 0,
+            "story_points": 3,
+        },
+        {
+            "etapa": 2,
+            "titulo": "Perfil",
+            "objetivo": "Exibir dados da conta",
+            "entregaveis": "Tela de perfil",
+            "demonstracao": "Visualizar dados cadastrados",
+            "dependencia": 1,
+            "story_points": 8,
+        },
+    ]
+
+    class PlanejadorComTarefas:
+        def executar(self, texto, prazo):
+            return {"tarefas": tarefas}
+
+    class EstimadorMisto:
+        def prever_lote(self, tarefas):
+            return [5, 8]
+
+    main.app.state.planejador = PlanejadorComTarefas()
+    main.app.state.story_points_predictor = EstimadorMisto()
+    cliente = TestClient(main.app)
+
+    resposta = cliente.post(
+        "/projetos",
+        json={"texto": "Projeto", "prazo": "2099-01-01"},
+    )
+
+    assert resposta.status_code == 200
+    with dataset_story_points_temporario.open(
+        newline="", encoding="utf-8"
+    ) as arquivo:
+        linhas = list(csv.DictReader(arquivo))
+    assert linhas == [
+        {"text": "Existente", "storypoints": "2"},
+        {
+            "text": (
+                "Cadastro. Permitir criar contas. Endpoint de cadastro. "
+                "Criar uma conta e entrar"
+            ),
+            "storypoints": "5",
+        }
+    ]
+
+
+def test_nao_cria_dataset_quando_story_points_nao_mudam(
+    dataset_story_points_temporario,
+):
+    cliente, _ = _cliente()
+
+    class EstimadorSemAlteracoes:
+        def prever_lote(self, tarefas):
+            return [tarefa["story_points"] for tarefa in tarefas]
+
+    main.app.state.story_points_predictor = EstimadorSemAlteracoes()
+
+    resposta = cliente.post(
+        "/projetos",
+        json={"texto": "Projeto", "prazo": "2099-01-01"},
+    )
+
+    assert resposta.status_code == 200
+    assert not dataset_story_points_temporario.exists()
 
 
 def test_interpretar_prazo():
