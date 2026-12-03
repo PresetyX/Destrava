@@ -19,7 +19,9 @@
         "entregaveis": "rota GET /alunos",
         "demonstracao": "cadastrar Ana e Bruno e receber os dois na listagem",
         "story_points": 1,
-        "dependencias": [1]
+        "dependencias": [
+          1
+        ]
       },
       {
         "etapa": 3,
@@ -28,7 +30,9 @@
         "entregaveis": "rota PUT /alunos/{id}, rota DELETE /alunos/{id}, resposta de aluno não encontrado",
         "demonstracao": "trocar o email de Ana para ana.silva@email.com, ver o novo email na listagem, excluir Bruno e ver que ele sumiu da listagem",
         "story_points": 5,
-        "dependencias": [2]
+        "dependencias": [
+          2
+        ]
       },
       {
         "etapa": 4,
@@ -37,7 +41,9 @@
         "entregaveis": "testes automatizados das rotas, documentação das rotas, instruções de uso",
         "demonstracao": "rodar os testes e ver todos passarem; seguir as instruções e cadastrar um aluno do zero",
         "story_points": 2,
-        "dependencias": [3]
+        "dependencias": [
+          3
+        ]
       }
     ]
   },
@@ -70,7 +76,10 @@
         "entregaveis": "tela de empréstimo, tela de devolução, tabela de empréstimos, bloqueio de livro já emprestado, situação do livro na listagem",
         "demonstracao": "emprestar Dom Casmurro para Carla, tentar emprestá-lo de novo e ver a mensagem de livro indisponível, registrar a devolução e ver o livro disponível na lista",
         "story_points": 8,
-        "dependencias": [1, 2]
+        "dependencias": [
+          1,
+          2
+        ]
       },
       {
         "etapa": 4,
@@ -79,7 +88,9 @@
         "entregaveis": "testes automatizados de empréstimo e devolução, manual de uso",
         "demonstracao": "rodar os testes e ver todos passarem; seguir o manual e fazer um empréstimo do zero",
         "story_points": 2,
-        "dependencias": [3]
+        "dependencias": [
+          3
+        ]
       }
     ]
   },
@@ -103,7 +114,9 @@
         "entregaveis": "opção de salvar no menu, função de gravação do relatório",
         "demonstracao": "escolher salvar, abrir o arquivo gerado e ver as médias de Ana e Bruno",
         "story_points": 2,
-        "dependencias": [1]
+        "dependencias": [
+          1
+        ]
       },
       {
         "etapa": 3,
@@ -112,7 +125,90 @@
         "entregaveis": "testes da leitura e do cálculo, instruções de uso",
         "demonstracao": "rodar os testes e ver todos passarem; seguir as instruções e gerar um relatório do zero",
         "story_points": 1,
-        "dependencias": [2]
+        "dependencias": [
+          2
+        ]
+      }
+    ]
+  },
+  {
+    "projeto": "Construir um classificador de doenças em folhas de soja a partir de fotos. O usuário envia a foto de uma folha por uma tela web e vê a doença provável (ferrugem, mancha-alvo, oídio ou folha sadia) com a confiança do modelo. Usar Python, PyTorch e um conjunto de imagens rotuladas que já temos.",
+    "prazo": "2027-02-01",
+    "tarefas": [
+      {
+        "etapa": 1,
+        "titulo": "Configurar o ambiente",
+        "objetivo": "Deixar o projeto pronto para começar.",
+        "entregaveis": "ambiente virtual, instalação do PyTorch, estrutura de pastas, repositório no GitHub",
+        "demonstracao": "executar o comando de instalação e ver que não deu erro",
+        "story_points": 3,
+        "dependencias": []
+      },
+      {
+        "etapa": 2,
+        "titulo": "Dados",
+        "objetivo": "Trabalhar nos dados.",
+        "entregaveis": "script de leitura das imagens, pré-processamento",
+        "demonstracao": "os dados estão prontos",
+        "story_points": 2,
+        "dependencias": [
+          1
+        ]
+      },
+      {
+        "etapa": 3,
+        "titulo": "Treinar o modelo",
+        "objetivo": "Ter o modelo de IA funcionando.",
+        "entregaveis": "pré-processamento das imagens, aumento de dados, divisão treino/validação/teste, rede neural convolucional, treinamento, ajuste de hiperparâmetros, matriz de confusão, salvamento do modelo, rota POST /classificar",
+        "demonstracao": "treinar o modelo e ver a acurácia no relatório de métricas da tela de resultados",
+        "story_points": 13,
+        "dependencias": [
+          2
+        ]
+      },
+      {
+        "etapa": 4,
+        "titulo": "Backend",
+        "objetivo": "Implementar o backend.",
+        "entregaveis": "servidor web, banco de dados de usuários, autenticação com login e senha",
+        "demonstracao": "executar o servidor",
+        "story_points": 5,
+        "dependencias": [
+          3
+        ]
+      },
+      {
+        "etapa": 5,
+        "titulo": "Frontend",
+        "objetivo": "Implementar o frontend.",
+        "entregaveis": "tela de login, tela de envio da foto, tela de resultados, tela de histórico de análises",
+        "demonstracao": "abrir as telas no navegador",
+        "story_points": 8,
+        "dependencias": [
+          4
+        ]
+      },
+      {
+        "etapa": 6,
+        "titulo": "Avaliar o modelo",
+        "objetivo": "Ver se o modelo está bom.",
+        "entregaveis": "pré-processamento das imagens de teste, métricas de avaliação",
+        "demonstracao": "rodar a avaliação",
+        "story_points": 3,
+        "dependencias": [
+          5
+        ]
+      },
+      {
+        "etapa": 7,
+        "titulo": "Ajustes finais",
+        "objetivo": "Melhorar o que for preciso.",
+        "entregaveis": "correções",
+        "demonstracao": "o sistema funciona",
+        "story_points": 1,
+        "dependencias": [
+          6
+        ]
       }
     ]
   }

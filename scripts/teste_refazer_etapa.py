@@ -16,102 +16,23 @@ import argparse
 import json
 from pathlib import Path
 
-from pydantic import ValidationError
-
-from destrava.agents.planejador import CAMPOS_TEXTO, Tarefa, remover_bloco_markdown
-from destrava.core.llm_client import ErroLLM, perguntar
-from destrava.prompts.planejador_feedback import PROMPT_PLANEJADOR_FEEDBACK
+from destrava.agents.planejador import AgentePlanejador, ErroPlanejador, montar_prompt_refazer
+from destrava.core.llm_client import ErroLLM
 
 ARQUIVO_PADRAO = Path(__file__).with_name("planos_exemplo.json")
-
-# Esquema enviado ao Ollama como `format`: a resposta é UMA tarefa.
-ESQUEMA_TAREFA = Tarefa.model_json_schema()
-
-
-# ------------------------------------------------------------------ montar o prompt
-
-def dependencia_unica(tarefa: dict) -> int:
-    """O prompt e o modelo Tarefa usam uma dependência só (0 = nenhuma).
-
-    O plano salvo usa a lista "dependencias"; a maior delas é a mais próxima.
-    """
-    dependencias = tarefa.get("dependencias") or []
-    return max(dependencias) if dependencias else 0
-
-
-def tarefa_para_o_modelo(tarefa: dict) -> dict:
-    """A tarefa no formato do JSON que o Planejador gera (campo "dependencia")."""
-    return {
-        "etapa": tarefa["etapa"],
-        "titulo": tarefa["titulo"],
-        "objetivo": tarefa["objetivo"],
-        "entregaveis": tarefa["entregaveis"],
-        "demonstracao": tarefa["demonstracao"],
-        "dependencia": dependencia_unica(tarefa),
-        "story_points": tarefa["story_points"],
-    }
-
-
-def montar_plano(tarefas: list[dict], etapa: int) -> str:
-    """O PLANO do prompt: o que vem antes (pode usar) e depois (não usar nem repetir)."""
-    anteriores = [t for t in tarefas if t["etapa"] < etapa]
-    posteriores = [t for t in tarefas if t["etapa"] > etapa]
-
-    linhas = ["Etapas anteriores (já existem, pode usar):"]
-    linhas += [f"{t['etapa']}. {t['titulo']}: {t['entregaveis']}" for t in anteriores] or ["(nenhuma)"]
-    linhas += ["", f"Etapa a refazer: {etapa}", ""]
-    linhas += ["Etapas posteriores (ainda não existem, não use nem repita):"]
-    linhas += [f"{t['etapa']}. {t['titulo']}" for t in posteriores] or ["(nenhuma)"]
-    return "\n".join(linhas)
-
-
-def montar_prompt(plano: dict, etapa: int, feedback: str) -> str:
-    tarefa = plano["tarefas"][etapa - 1]
-    entrada = json.dumps({"projeto": plano["projeto"], "prazo": plano["prazo"]}, ensure_ascii=False)
-    return PROMPT_PLANEJADOR_FEEDBACK.format(
-        entrada=entrada,
-        plano=montar_plano(plano["tarefas"], etapa),
-        etapa=json.dumps(tarefa_para_o_modelo(tarefa), ensure_ascii=False, indent=2),
-        feedback=feedback,
-    )
-
-
-# ------------------------------------------------------------------ chamar e validar
-
-def validar_etapa(resposta: str, original: dict) -> dict:
-    """Converte a resposta em uma tarefa no formato do plano salvo.
-
-    Raises:
-        ValueError: a resposta não é uma tarefa válida.
-    """
-    try:
-        dados = json.loads(remover_bloco_markdown(resposta))
-        nova = Tarefa.model_validate(dados).model_dump()
-    except (json.JSONDecodeError, ValidationError) as erro:
-        raise ValueError(f"Resposta inválida do Planejador: {erro}") from erro
-
-    for campo in CAMPOS_TEXTO:
-        if not nova[campo].strip():
-            raise ValueError(f"A nova etapa veio com {campo} vazio.")
-
-    # O número da etapa não muda, mesmo que o modelo erre.
-    nova["etapa"] = original["etapa"]
-    nova.pop("dependencia")
-    # As dependências que o usuário já tinha (e pode ter editado) continuam valendo.
-    nova["dependencias"] = list(original.get("dependencias") or [])
-    return nova
 
 
 def refazer_etapa(plano: dict, etapa: int, feedback: str, modelo: str | None = None,
                   mostrar_prompt: bool = False) -> dict:
-    prompt = montar_prompt(plano, etapa, feedback)
+    """Chama o AgentePlanejador.refazer_etapa com um plano do JSON."""
     if mostrar_prompt:
         print("\n" + "-" * 30 + " PROMPT " + "-" * 30)
-        print(prompt)
+        print(montar_prompt_refazer(plano["projeto"], plano["prazo"], plano["tarefas"], etapa, feedback))
         print("-" * 68)
-    opcoes = {"modelo": modelo} if modelo else {}
-    resposta = perguntar(prompt, formato=ESQUEMA_TAREFA, **opcoes)
-    return validar_etapa(resposta, plano["tarefas"][etapa - 1])
+    # O RAG não é usado para refazer uma etapa: nenhum índice é carregado.
+    return AgentePlanejador().refazer_etapa(
+        plano["projeto"], plano["prazo"], plano["tarefas"], etapa, feedback, modelo
+    )
 
 
 # ------------------------------------------------------------------ terminal
@@ -162,7 +83,7 @@ def loop_etapas(arquivo: Path, planos: list[dict], plano: dict, args) -> None:
         print("\nRefazendo a etapa…")
         try:
             nova = refazer_etapa(plano, etapa, feedback, args.modelo, args.prompt)
-        except (ValueError, ErroLLM) as erro:
+        except (ValueError, ErroPlanejador, ErroLLM) as erro:
             print(f"FALHA: {erro}")
             continue
 
