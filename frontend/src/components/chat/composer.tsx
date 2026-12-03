@@ -49,6 +49,7 @@ export function Composer() {
     <div className="shrink-0 px-3 pt-2 pb-3 sm:px-6 sm:pb-4">
       <form
         onSubmit={onSubmit}
+        data-tutorial="project"
         className="glass mx-auto flex max-w-3xl items-end gap-2 rounded-3xl p-2 pl-4 transition focus-within:border-violet-400/60 focus-within:shadow-[0_0_40px_-10px_rgb(189_147_249/0.8)]"
       >
         <label htmlFor="chat-input" className="sr-only">

@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarCheck2, Clock, Gauge, LogOut, Moon, RotateCcw, Sparkles } from "lucide-react";
+import { CalendarCheck2, CircleHelp, Clock, Gauge, LogOut, Moon, RotateCcw, Sparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -73,7 +73,13 @@ export function Avatar({ user, size = "size-9" }: { user: User; size?: string })
   );
 }
 
-export function UserMenu({ user }: { user: User }) {
+export function UserMenu({
+  user,
+  onShowTutorial,
+}: {
+  user: User;
+  onShowTutorial: () => void;
+}) {
   const router = useRouter();
   const signOut = useAuthStore((state) => state.signOut);
   const [open, setOpen] = useState(false);
@@ -120,6 +126,7 @@ export function UserMenu({ user }: { user: User }) {
       <button
         ref={buttonRef}
         type="button"
+        data-tutorial="settings"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`Conta de ${user.name}`}
@@ -146,7 +153,7 @@ export function UserMenu({ user }: { user: User }) {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -4, scale: 0.98 }}
             transition={{ duration: 0.16 }}
-            className="glass glow absolute right-0 z-50 mt-2 w-72 origin-top-right rounded-2xl p-1.5"
+            className="glass glow absolute right-0 z-50 mt-2 max-h-[calc(100dvh-5rem)] w-72 origin-top-right overflow-y-auto rounded-2xl p-1.5"
           >
             <div className="flex items-center gap-3 px-3 py-3">
               <Avatar user={user} size="size-10" />
@@ -167,6 +174,16 @@ export function UserMenu({ user }: { user: User }) {
               }}
             >
               Funcionalidades
+            </MenuItem>
+            <MenuItem
+              icon={<CircleHelp className="size-4 text-violet-300" aria-hidden="true" />}
+              onClick={() => {
+                setOpen(false);
+                buttonRef.current?.focus();
+                onShowTutorial();
+              }}
+            >
+              Ver tutorial
             </MenuItem>
             <p className="px-3 pt-1.5 pb-1 text-[0.68rem] font-medium tracking-wide text-muted uppercase">
               Preferências

@@ -51,7 +51,10 @@ export function ProjectPlanCard({
         aria-hidden="true"
         className="absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-violet-400 to-violet-700"
       />
-      <header className="flex items-center gap-3 border-b border-purple-500/15 py-3.5 pr-4 pl-5">
+      <header
+        data-tutorial="plan"
+        className="flex items-center gap-3 border-b border-purple-500/15 py-3.5 pr-4 pl-5"
+      >
         <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-violet-600/20 text-violet-300">
           <ListChecks className="size-4.5" aria-hidden="true" />
         </span>

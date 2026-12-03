@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "driver.js": "^1.14.0",
     "framer-motion": "^14.12.0",
     "lucide-react": "^1.71.0",
     "next": "^16.4.6",
