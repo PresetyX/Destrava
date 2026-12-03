@@ -298,6 +298,49 @@ def _horario_acordado(inicio: datetime, fim: datetime) -> bool:
     return False
 
 
+def _horarios_do_cartao(valores: dict) -> tuple[datetime, datetime]:
+    """Início e fim enviados pelo cartão de confirmação ("2026-12-03T14:00"), no fuso do projeto."""
+    try:
+        inicio = datetime.fromisoformat(str(valores["inicio"]))
+        fim = datetime.fromisoformat(str(valores["fim"]))
+    except (KeyError, TypeError, ValueError) as erro:
+        raise ValueError("Informe dia e horário válidos.") from erro
+    inicio = inicio.replace(tzinfo=config.FUSO) if inicio.tzinfo is None else inicio.astimezone(config.FUSO)
+    fim = fim.replace(tzinfo=config.FUSO) if fim.tzinfo is None else fim.astimezone(config.FUSO)
+    if fim <= inicio:
+        raise ValueError("O fim deve ser depois do início.")
+    return inicio, fim
+
+
+def _texto_sobreposicoes(sobreposicoes: list[dict]) -> str:
+    """"Esse horário se sobrepõe a 'Reunião' (03/12, 10:00-11:00)."""
+    itens = []
+    for evento in sobreposicoes:
+        inicio = datetime.fromisoformat(evento["inicio"])
+        fim = datetime.fromisoformat(evento["fim"])
+        itens.append(f"'{evento['titulo']}' ({inicio:%d/%m}, {inicio:%H:%M}-{fim:%H:%M})")
+    return f"Atenção: esse horário se sobrepõe a {', '.join(itens)}."
+
+
+def _cartao_da_operacao(operacao: dict) -> dict:
+    """Cartão de edição/exclusão: o evento e, se a edição muda o horário, o novo dia e horário.
+
+    Edição sem mudança de horário (só título, descrição ou local) não tem campos de data.
+    """
+    evento = operacao["evento"]
+    cartao = {"acao": operacao["acao"],
+              "evento": {campo: evento.get(campo) for campo in ("titulo", "inicio", "fim")}}
+    if operacao["acao"] == "editar":
+        entrada = operacao["entrada"]
+        if "inicio" in entrada:
+            cartao["inicio"] = entrada["inicio"]
+            cartao["fim"] = entrada["fim"]
+            cartao["sobreposicoes"] = operacao.get("sobreposicoes") or []
+        cartao["alteracoes"] = {campo: entrada[campo] for campo in ("titulo", "descricao", "local")
+                                if campo in entrada}
+    return cartao
+
+
 class AgenteSupervisor:
     def __init__(
         self,
@@ -318,6 +361,12 @@ class AgenteSupervisor:
         self.evento_pendente = None
         self.cronograma_pendente = None
         self.operacao_pendente = None
+        self.consulta_pendente = None
+        # Sobreposições já mostradas no cartão do evento pendente (a pessoa decidiu vê-las).
+        self.sobreposicoes_mostradas: list[dict] = []
+        # Chat web: a consulta também espera o cartão de confirmação (período
+        # editável). Fora dele (CLI, testes), consulta direto, como antes.
+        self.confirmar_visualizacao = False
 
     def interpretar_prazo(self, texto: str) -> date | None:
         """Prazo de entrega escrito no pedido ("até amanhã", "tenho uma semana", "20/12")."""
@@ -671,16 +720,71 @@ class AgenteSupervisor:
             return False
         return False
 
-    def confirmar_evento(self, confirmado: bool) -> dict:
-        """Cria (ou descarta) o evento avulso que está aguardando confirmação."""
+    def sobreposicoes(self, inicio: str, fim: str, ignorar_id: str | None = None) -> list[dict] | None:
+        """Eventos da agenda que se sobrepõem ao intervalo (None se a agenda não respondeu).
+
+        ``ignorar_id``: o próprio evento, na edição. Eventos de dia inteiro só
+        contam quando ``DIA_INTEIRO_BLOQUEIA`` está ligado.
+        """
+        try:
+            resposta = self.visualizador.executar_json({"inicio": inicio, "fim": fim}, incluir_ocupados=True)
+            if not isinstance(resposta, dict) or resposta.get("status") != "sucesso":
+                return None
+            # Com incluir_ocupados, o Visualizar sempre manda a lista (vazia se nada ocupa).
+            ocupados = resposta["dados"].get("ocupados", [])
+            if not isinstance(ocupados, list):
+                return None
+            a, b = datetime.fromisoformat(inicio), datetime.fromisoformat(fim)
+            encontrados = []
+            for bloco in ocupados:
+                if not isinstance(bloco, dict) or (ignorar_id and bloco.get("id") == ignorar_id):
+                    continue
+                if bloco.get("tipo") == "dia_inteiro" and not config.DIA_INTEIRO_BLOQUEIA:
+                    continue
+                if datetime.fromisoformat(bloco["inicio"]) < b and datetime.fromisoformat(bloco["fim"]) > a:
+                    encontrados.append({campo: bloco.get(campo) for campo in ("titulo", "inicio", "fim")})
+            return encontrados
+        except Exception:
+            # Sem uma consulta válida, não dá para dizer que o horário está livre.
+            return None
+
+    def confirmar_evento(self, confirmado: bool, valores: dict | None = None) -> dict:
+        """Cria (ou descarta) o evento avulso que está aguardando confirmação.
+
+        ``valores`` ({"inicio", "fim"}): o dia e o horário corrigidos no cartão
+        de confirmação. Se não servirem (passado, sono, ocupado), o cartão volta
+        com o motivo e a pendência continua.
+        """
         evento = self.evento_pendente
         if evento is None:
             return {"status": "erro", "acao": "criar", "mensagem": "Não existe evento aguardando confirmação."}
 
+        if confirmado and valores:
+            corrigido, motivo = self._evento_corrigido(evento, valores)
+            if motivo:
+                return self._pedir_criacao(evento, aviso=motivo, sobreposicoes=self.sobreposicoes_mostradas)
+            if (corrigido["inicio"], corrigido["fim"]) != (evento["inicio"], evento["fim"]):
+                # Novo horário: as sobreposições avisadas antes não valem mais para ele.
+                self.evento_pendente = evento = corrigido
+                self.sobreposicoes_mostradas = []
+
+        if confirmado:
+            # Sobreposição que a pessoa ainda não viu (horário corrigido, ou um
+            # evento criado depois da prévia): o cartão volta com o aviso.
+            conflitos = self.sobreposicoes(evento["inicio"], evento["fim"])
+            if conflitos is None:
+                self.evento_pendente = None
+                return {"status": "erro", "acao": "criar",
+                        "mensagem": "Não consegui consultar sua agenda para esse horário. Nenhum evento foi criado."}
+            if any(conflito not in self.sobreposicoes_mostradas for conflito in conflitos):
+                self.sobreposicoes_mostradas = conflitos
+                return self._pedir_criacao(evento, sobreposicoes=conflitos)
+
         # Apaga a pendência antes de criar: um segundo "sim" não repete o evento.
         self.evento_pendente = None
+        self.sobreposicoes_mostradas = []
         if not confirmado:
-            return {"status": "cancelado", "acao": "criar", "mensagem": "Criação cancelada. Nenhum evento foi criado."}
+            return {"status": "cancelado", "acao": "criar", "mensagem": "Agendamento cancelado. Nenhum evento foi criado."}
 
         self.cronograma_pendente = None
         try:
@@ -688,8 +792,9 @@ class AgenteSupervisor:
             PedidoCriacao.model_validate(evento)
         except ValidationError:
             return {"status": "erro", "acao": "criar", "mensagem": "O evento já não está em uma data futura. Nenhum evento foi criado."}
-        if not self.verificar_disponibilidade(evento):
-            return {"status": "erro", "acao": "criar", "mensagem": "Esse horário não está mais disponível. Nenhum evento foi criado."}
+        inicio, fim = datetime.fromisoformat(evento["inicio"]), datetime.fromisoformat(evento["fim"])
+        if not _horario_acordado(inicio, fim):
+            return {"status": "erro", "acao": "criar", "mensagem": "Esse horário cai no seu sono. Nenhum evento foi criado."}
         try:
             resposta = self.criador.executar_json(evento)
         except Exception as erro:
@@ -703,6 +808,113 @@ class AgenteSupervisor:
             return {"status": "sucesso", "acao": "criar", "mensagem": f"Evento '{criado['titulo']}' criado com sucesso!", "dados": criado}
         except (KeyError, TypeError):
             return {"status": "erro", "acao": "criar", "mensagem": "O Google confirmou a criação, mas não devolveu os dados. Confira sua agenda antes de tentar novamente."}
+
+    def _evento_corrigido(self, evento: dict, valores: dict) -> tuple[dict, str | None]:
+        """O evento com o dia e o horário do cartão, ou o motivo de não servir."""
+        try:
+            inicio, fim = _horarios_do_cartao(valores)
+            corrigido = PedidoCriacao.model_validate(
+                {**evento, "inicio": inicio.isoformat(), "fim": fim.isoformat()}
+            ).model_dump(mode="json", exclude_none=True)
+        except ValidationError as erro:
+            return evento, erro.errors()[0].get("msg", "Dados inválidos.").removeprefix("Value error, ")
+        except ValueError as erro:
+            return evento, str(erro)
+        inicio = datetime.fromisoformat(corrigido["inicio"])
+        fim = datetime.fromisoformat(corrigido["fim"])
+        if not _horario_acordado(inicio, fim):
+            return evento, (f"Esse horário cai no seu sono ({config.HORARIO_DORMIR:%H:%M} às "
+                            f"{config.HORARIO_ACORDAR:%H:%M}).")
+        # Sobreposição não impede: confirmar_evento avisa e a pessoa decide.
+        return corrigido, None
+
+    @staticmethod
+    def _pedir_criacao(evento: dict, aviso: str | None = None, sobreposicoes: list[dict] | None = None) -> dict:
+        """Prévia da criação: texto com "sim"/"não" (CLI) e o cartão editável (chat).
+
+        ``sobreposicoes``: eventos que já ocupam parte do horário; não impedem,
+        a pessoa decide se agenda mesmo assim.
+        """
+        inicio = datetime.fromisoformat(evento["inicio"])
+        fim = datetime.fromisoformat(evento["fim"])
+        mensagem = (f"Confirma a criação de '{evento['titulo']}' "
+                    f"no dia {inicio:%d/%m/%Y}, das {inicio:%H:%M} às {fim:%H:%M}? "
+                    "Responda 'sim' ou 'não'.")
+        if aviso:
+            mensagem = f"{aviso} Escolha outro dia ou horário. {mensagem}"
+        if sobreposicoes:
+            mensagem = f"{_texto_sobreposicoes(sobreposicoes)} {mensagem}"
+        return {"status": "confirmacao", "acao": "criar", "mensagem": mensagem,
+                "formulario": {"acao": "criar", "titulo": evento["titulo"],
+                               "inicio": evento["inicio"], "fim": evento["fim"], "aviso": aviso,
+                               "sobreposicoes": sobreposicoes or []}}
+
+    def _consultar(self, tipo: str, entrada: dict) -> dict:
+        """Consulta a agenda no período (livres, eventos ou conflitos) e formata a resposta."""
+        try:
+            if tipo == "eventos":
+                resposta = self.visualizador.executar_json(entrada, incluir_ocupados=True)
+            elif tipo == "conflitos":
+                resposta = self.visualizador.executar_json(
+                    entrada, incluir_ocupados=True, incluir_conflitos=True
+                )
+            else:
+                resposta = self.visualizador.executar_json(entrada)
+        except Exception as erro:
+            return {"status": "erro", "acao": "visualizar", "mensagem": f"Falha ao consultar a agenda: {erro}"}
+        if not isinstance(resposta, dict) or resposta.get("status") != "sucesso":
+            detalhe = resposta.get("erro") if isinstance(resposta, dict) else None
+            mensagem = detalhe.get("mensagem") if isinstance(detalhe, dict) else "Falha desconhecida."
+            return {"status": "erro", "acao": "visualizar", "mensagem": f"Não foi possível consultar a agenda: {mensagem}"}
+        try:
+            if tipo == "eventos":
+                mensagem, eventos = _formatar_eventos(resposta)
+                return {"status": "sucesso", "acao": "visualizar",
+                        "mensagem": mensagem, "dados": {"eventos": eventos}}
+            if tipo == "conflitos":
+                mensagem, conflitos = _formatar_conflitos(resposta)
+                return {"status": "sucesso", "acao": "visualizar",
+                        "mensagem": mensagem, "dados": {"conflitos": conflitos}}
+            return {"status": "sucesso", "acao": "visualizar",
+                    "mensagem": _formatar_horarios(resposta), "dados": resposta["dados"]}
+        except (KeyError, TypeError, ValueError) as erro:
+            return {"status": "erro", "acao": "visualizar", "mensagem": f"Resposta inesperada: {erro}"}
+
+    @staticmethod
+    def _pedir_consulta(consulta: dict, aviso: str | None = None) -> dict:
+        """Cartão da consulta: o período entendido, editável, antes de consultar."""
+        inicio = datetime.fromisoformat(consulta["inicio"])
+        fim = datetime.fromisoformat(consulta["fim"])
+        mensagem = (f"Confirma a consulta de {consulta['inicio'][:10]} {inicio:%H:%M} "
+                    f"a {consulta['fim'][:10]} {fim:%H:%M}? Responda 'sim' ou 'não'.")
+        if aviso:
+            mensagem = f"{aviso} {mensagem}"
+        return {"status": "confirmacao", "acao": "visualizar", "mensagem": mensagem,
+                "formulario": {"acao": "visualizar", "tipo": consulta["tipo"],
+                               "inicio": consulta["inicio"], "fim": consulta["fim"], "aviso": aviso}}
+
+    def confirmar_consulta(self, confirmado: bool, valores: dict | None = None) -> dict:
+        """Consulta a agenda no período do cartão (ou desiste da consulta)."""
+        consulta = self.consulta_pendente
+        if consulta is None:
+            return {"status": "erro", "acao": "visualizar", "mensagem": "Não existe consulta aguardando confirmação."}
+        if not confirmado:
+            self.consulta_pendente = None
+            return {"status": "cancelado", "acao": "visualizar", "mensagem": "Consulta cancelada."}
+        entrada = {"inicio": consulta["inicio"], "fim": consulta["fim"]}
+        if valores:
+            try:
+                inicio, fim = _horarios_do_cartao(valores)
+                entrada = PedidoVisualizacao.model_validate(
+                    {"inicio": inicio.isoformat(), "fim": fim.isoformat()}
+                ).model_dump(mode="json", exclude_none=True)
+            except ValidationError as erro:
+                aviso = erro.errors()[0].get("msg", "Período inválido.").removeprefix("Value error, ")
+                return self._pedir_consulta(consulta, aviso=aviso)
+            except ValueError as erro:
+                return self._pedir_consulta(consulta, aviso=str(erro))
+        self.consulta_pendente = None
+        return self._consultar(consulta["tipo"], entrada)
 
     def _localizar_evento(self, dados: dict, acao: str) -> tuple[dict | None, dict | None]:
         """Localiza um evento pelo título e dia antes de propor uma alteração."""
@@ -849,7 +1061,10 @@ class AgenteSupervisor:
                     "mensagem": "O evento localizado não tem um ID válido. Nenhuma alteração foi feita."}
 
         entrada = {"id": evento["id"], **(alteracoes or {})}
-        self.operacao_pendente = {"acao": acao, "entrada": entrada, "evento": evento}
+        self.operacao_pendente = {"acao": acao, "entrada": entrada, "evento": evento, "sobreposicoes": []}
+        if "inicio" in entrada:
+            conflitos = self.sobreposicoes(entrada["inicio"], entrada["fim"], ignorar_id=evento["id"])
+            self.operacao_pendente["sobreposicoes"] = conflitos or []
         inicio = datetime.fromisoformat(evento["inicio"])
         fim = datetime.fromisoformat(evento["fim"])
         quando = f"{inicio:%d/%m/%Y}, às {inicio:%H:%M}"
@@ -870,10 +1085,44 @@ class AgenteSupervisor:
                 f"Confirma a edição de '{evento['titulo']}' em {quando}? "
                 f"Alterações: {'; '.join(descricao)}. Responda 'sim' ou 'não'."
             )
-        return {"status": "confirmacao", "acao": acao, "mensagem": mensagem}
+            if self.operacao_pendente["sobreposicoes"]:
+                mensagem = f"{_texto_sobreposicoes(self.operacao_pendente['sobreposicoes'])} {mensagem}"
+        return {"status": "confirmacao", "acao": acao, "mensagem": mensagem,
+                "formulario": _cartao_da_operacao(self.operacao_pendente)}
 
-    def _confirmar_operacao_evento(self, confirmado: bool) -> dict:
+    def _confirmar_operacao_evento(self, confirmado: bool, valores: dict | None = None) -> dict:
+        """Edita ou exclui o evento pendente.
+
+        ``valores`` ({"inicio", "fim"}), só na edição: o novo dia e horário
+        corrigidos no cartão. Se não servirem, o cartão volta com o motivo.
+        """
         operacao = self.operacao_pendente
+        if confirmado and valores and operacao and operacao["acao"] == "editar":
+            try:
+                inicio, fim = _horarios_do_cartao(valores)
+                if inicio <= datetime.now(config.FUSO):
+                    raise ValueError("Esse horário já passou.")
+                if not _horario_acordado(inicio, fim):
+                    raise ValueError(f"Esse horário cai no seu sono ({config.HORARIO_DORMIR:%H:%M} às "
+                                     f"{config.HORARIO_ACORDAR:%H:%M}).")
+                entrada = PedidoEdicao.model_validate(
+                    {**operacao["entrada"], "inicio": inicio.isoformat(), "fim": fim.isoformat()}
+                ).model_dump(mode="json", exclude_none=True)
+            except ValidationError as erro:
+                aviso = erro.errors()[0].get("msg", "Dados inválidos.").removeprefix("Value error, ")
+                return self._repetir_operacao(operacao, aviso)
+            except ValueError as erro:
+                return self._repetir_operacao(operacao, str(erro))
+            if (entrada["inicio"], entrada["fim"]) != (operacao["entrada"].get("inicio"), operacao["entrada"].get("fim")):
+                # Novo horário: avisa as sobreposições dele antes de salvar.
+                conflitos = self.sobreposicoes(entrada["inicio"], entrada["fim"], ignorar_id=entrada["id"])
+                operacao = {**operacao, "entrada": entrada, "sobreposicoes": conflitos or []}
+                self.operacao_pendente = operacao
+                if conflitos:
+                    return {"status": "confirmacao", "acao": "editar",
+                            "mensagem": _texto_sobreposicoes(conflitos),
+                            "formulario": _cartao_da_operacao(operacao)}
+            operacao = {**operacao, "entrada": entrada}
         self.operacao_pendente = None
         if not confirmado:
             return {"status": "cancelado", "acao": operacao["acao"],
@@ -904,11 +1153,25 @@ class AgenteSupervisor:
                 "mensagem": f"Evento '{evento['titulo']}' excluído com sucesso.",
                 "dados": {"evento_id": evento["id"], "titulo": evento["titulo"], "evento": evento}}
 
+    @staticmethod
+    def _repetir_operacao(operacao: dict, aviso: str) -> dict:
+        """A edição corrigida não serve: o cartão volta com o motivo."""
+        return {"status": "confirmacao", "acao": operacao["acao"],
+                "mensagem": f"{aviso} Escolha outro dia ou horário.",
+                "formulario": {**_cartao_da_operacao(operacao), "aviso": aviso}}
+
     def executar(self, pedido: str) -> dict:
         """Interpreta cada pedido de forma independente, sem memória de esclarecimentos."""
         if not isinstance(pedido, str) or not pedido.strip():
             return {"status": "erro", "acao": "esclarecer", "mensagem": "Descreva o que deseja fazer."}
         pedido = pedido.strip()
+
+        if self.consulta_pendente is not None:
+            confirmacao = classificar_confirmacao(pedido)
+            if confirmacao is None:
+                return {"status": "confirmacao", "acao": "visualizar",
+                        "mensagem": "Responda 'sim' para consultar ou 'não' para cancelar."}
+            return self.confirmar_consulta(confirmacao)
 
         if self.operacao_pendente is not None:
             resposta = _normalizar(pedido)
@@ -992,35 +1255,11 @@ class AgenteSupervisor:
                 periodo = _ajustar_data_da_consulta(pedido, periodo, agora_dt)
             except (ValidationError, ValueError, TypeError):
                 return {"status": "esclarecimento", "acao": "esclarecer", "mensagem": "Não consegui identificar um período válido para consulta."}
-            try:
-                entrada = periodo.model_dump(mode="json", exclude_none=True)
-                if tipo == "eventos":
-                    resposta = self.visualizador.executar_json(entrada, incluir_ocupados=True)
-                elif tipo == "conflitos":
-                    resposta = self.visualizador.executar_json(
-                        entrada, incluir_ocupados=True, incluir_conflitos=True
-                    )
-                else:
-                    resposta = self.visualizador.executar_json(entrada)
-            except Exception as erro:
-                return {"status": "erro", "acao": "visualizar", "mensagem": f"Falha ao consultar a agenda: {erro}"}
-            if not isinstance(resposta, dict) or resposta.get("status") != "sucesso":
-                detalhe = resposta.get("erro") if isinstance(resposta, dict) else None
-                mensagem = detalhe.get("mensagem") if isinstance(detalhe, dict) else "Falha desconhecida."
-                return {"status": "erro", "acao": "visualizar", "mensagem": f"Não foi possível consultar a agenda: {mensagem}"}
-            try:
-                if tipo == "eventos":
-                    mensagem, eventos = _formatar_eventos(resposta)
-                    return {"status": "sucesso", "acao": "visualizar",
-                            "mensagem": mensagem, "dados": {"eventos": eventos}}
-                if tipo == "conflitos":
-                    mensagem, conflitos = _formatar_conflitos(resposta)
-                    return {"status": "sucesso", "acao": "visualizar",
-                            "mensagem": mensagem, "dados": {"conflitos": conflitos}}
-                return {"status": "sucesso", "acao": "visualizar",
-                        "mensagem": _formatar_horarios(resposta), "dados": resposta["dados"]}
-            except (KeyError, TypeError, ValueError) as erro:
-                return {"status": "erro", "acao": "visualizar", "mensagem": f"Resposta inesperada: {erro}"}
+            entrada = periodo.model_dump(mode="json", exclude_none=True)
+            if self.confirmar_visualizacao:
+                self.consulta_pendente = {"tipo": tipo, **entrada}
+                return self._pedir_consulta(self.consulta_pendente)
+            return self._consultar(tipo, entrada)
 
         if interpretacao.acao == "criar":
             dados = interpretacao.dados
@@ -1043,14 +1282,15 @@ class AgenteSupervisor:
                 return {"status": "erro", "acao": "criar",
                         "mensagem": ("Não é possível criar eventos durante o sono "
                                      f"({config.HORARIO_DORMIR:%H:%M} às {config.HORARIO_ACORDAR:%H:%M}). Nenhum evento foi criado.")}
-            if not self.verificar_disponibilidade(evento):
-                return {"status": "erro", "acao": "criar", "mensagem": "Não consegui confirmar esse horário como livre. Nenhum evento foi criado."}
+            conflitos = self.sobreposicoes(evento["inicio"], evento["fim"])
+            if conflitos is None:
+                return {"status": "erro", "acao": "criar",
+                        "mensagem": "Não consegui consultar sua agenda para esse horário. Nenhum evento foi criado."}
 
+            # Sobreposição não impede: o cartão avisa e a pessoa decide se agenda mesmo assim.
             self.evento_pendente = evento
-            return {"status": "confirmacao", "acao": "criar",
-                    "mensagem": (f"Confirma a criação de '{evento['titulo']}' "
-                                 f"no dia {inicio:%d/%m/%Y}, das {inicio:%H:%M} às {fim:%H:%M}? "
-                                 "Responda 'sim' ou 'não'.")}
+            self.sobreposicoes_mostradas = conflitos
+            return self._pedir_criacao(evento, sobreposicoes=conflitos)
 
         if interpretacao.acao in ("editar", "excluir"):
             return self._preparar_operacao_evento(interpretacao.acao, interpretacao.dados)

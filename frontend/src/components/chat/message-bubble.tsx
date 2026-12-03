@@ -7,12 +7,14 @@ import { LogoMark } from "@/components/ui/logo";
 import { memo } from "react";
 import { formatTime } from "@/lib/format";
 import { getModel } from "@/lib/models";
-import type { ChatMessage } from "@/lib/types";
+import type { ChatMessage, ConfirmationLabels } from "@/lib/types";
 import { useChatStore } from "@/store/chat-store";
 import { useUiStore } from "@/store/ui-store";
 import { CalendarEventCard } from "./calendar-event-card";
 import { CalendarPlanCard } from "./calendar-plan-card";
 import { Markdown } from "./markdown";
+import { ConfirmationCard } from "./confirmation-card";
+import { DeadlineForm } from "./deadline-form";
 import { ProjectPlanCard } from "./project-plan-card";
 
 export const MessageBubble = memo(function MessageBubble({ message }: { message: ChatMessage }) {
@@ -50,6 +52,11 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
   const openAgenda = useUiStore((state) => state.openAgenda);
   const isGenerating = useChatStore((state) => state.isGenerating);
   const setTaskDependencies = useChatStore((state) => state.setTaskDependencies);
+  const confirmDeadline = useChatStore((state) => state.confirmDeadline);
+  const cancelDeadline = useChatStore((state) => state.cancelDeadline);
+  const answerConfirmation = useChatStore((state) => state.answerConfirmation);
+  // Only the latest message's form can be sent: once the user moves on, it is a record.
+  const isLatest = useChatStore((state) => state.messages.at(-1)?.id === message.id);
 
   return (
     <motion.li
@@ -109,6 +116,15 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
           </div>
         )}
 
+        {message.deadlineRequest && message.status === "done" && (
+          <DeadlineForm
+            form={message.deadlineRequest}
+            active={isLatest && !isGenerating}
+            onConfirm={(deadline) => void confirmDeadline(message.id, deadline)}
+            onCancel={() => void cancelDeadline(message.id)}
+          />
+        )}
+
         {message.projectPlan && (
           <div className="mt-4">
             <ProjectPlanCard
@@ -123,8 +139,16 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
           </div>
         )}
 
-        {message.confirmation === "pending" && message.status === "done" && (
-          <ConfirmationButtons messageId={message.id} />
+        {message.confirmationForm && message.status === "done" && (
+          <ConfirmationCard
+            card={message.confirmationForm}
+            active={isLatest && !isGenerating && message.confirmation === "pending"}
+            onAnswer={(confirmed, values) => void answerConfirmation(message.id, confirmed, values)}
+          />
+        )}
+
+        {message.confirmation === "pending" && !message.confirmationForm && message.status === "done" && (
+          <ConfirmationButtons messageId={message.id} labels={message.confirmationLabels} />
         )}
 
         {(Boolean(message.quickReplies?.length) || message.canStop === true) && message.status === "done" && (
@@ -163,7 +187,13 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
 }
 
 /** The only way to answer a yes/no question: nothing typed is interpreted. */
-function ConfirmationButtons({ messageId }: { messageId: string }) {
+function ConfirmationButtons({
+  messageId,
+  labels = { yes: "Sim", no: "Não" },
+}: {
+  messageId: string;
+  labels?: ConfirmationLabels;
+}) {
   const answer = useChatStore((state) => state.answerConfirmation);
   const isGenerating = useChatStore((state) => state.isGenerating);
 
@@ -175,7 +205,7 @@ function ConfirmationButtons({ messageId }: { messageId: string }) {
         icon={<Check className="size-4" aria-hidden="true" />}
         onClick={() => void answer(messageId, true)}
       >
-        Sim
+        {labels.yes}
       </Button>
       <Button
         variant="secondary"
@@ -184,7 +214,7 @@ function ConfirmationButtons({ messageId }: { messageId: string }) {
         icon={<X className="size-4" aria-hidden="true" />}
         onClick={() => void answer(messageId, false)}
       >
-        Não
+        {labels.no}
       </Button>
     </div>
   );

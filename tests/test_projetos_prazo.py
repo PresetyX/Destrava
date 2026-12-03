@@ -72,3 +72,45 @@ def test_interpretar_prazo():
     }
     assert cliente.post("/prazos/interpretar", json={"texto": "não sei"}).json() == {"prazo": None}
     assert cliente.post("/prazos/interpretar", json={"texto": "até 31/02"}).status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Prazo confirmado no formulário (o frontend sempre manda "prazo")
+# ---------------------------------------------------------------------------
+
+
+def test_planejador_recebe_o_prazo_confirmado_mesmo_com_outra_data_no_texto():
+    # O texto fala em "amanhã", mas o usuário corrigiu no calendário: vale o campo.
+    cliente, planejador = _cliente()
+    confirmado = (_hoje() + timedelta(days=20)).isoformat()
+
+    resposta = cliente.post("/projetos", json={"texto": "app até amanhã", "prazo": confirmado}).json()
+
+    assert resposta["prazo"] == confirmado
+    assert planejador.prazos == [confirmado]
+
+
+def test_prazo_confirmado_hoje_e_aceito():
+    cliente, planejador = _cliente()
+    hoje = _hoje().isoformat()
+    assert cliente.post("/projetos", json={"texto": "app", "prazo": hoje}).status_code == 200
+    assert planejador.prazos == [hoje]
+
+
+def test_prazo_confirmado_no_passado_da_422_e_nao_chama_o_planejador():
+    cliente, planejador = _cliente()
+    ontem = (_hoje() - timedelta(days=1)).isoformat()
+
+    resposta = cliente.post("/projetos", json={"texto": "app", "prazo": ontem})
+
+    assert resposta.status_code == 422
+    assert "já passou" in resposta.json()["detail"]
+    assert planejador.prazos == []
+
+
+def test_prazo_confirmado_fora_do_formato_da_422():
+    cliente, planejador = _cliente()
+    resposta = cliente.post("/projetos", json={"texto": "app", "prazo": "20/12/2099"})
+    assert resposta.status_code == 422
+    assert "AAAA-MM-DD" in resposta.json()["detail"]
+    assert planejador.prazos == []

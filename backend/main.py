@@ -3,7 +3,7 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -177,6 +177,20 @@ def _prazo_do_texto(texto: str) -> str | None:
     return prazo.isoformat()
 
 
+def _prazo_informado(prazo: str) -> str:
+    """Prazo confirmado no formulário (AAAA-MM-DD). 422 se o formato for outro ou a data já passou."""
+    try:
+        data = date.fromisoformat(prazo)
+    except ValueError as erro:
+        raise HTTPException(status_code=422, detail="O prazo deve ser uma data no formato AAAA-MM-DD.") from erro
+    if data < datetime.now(config.FUSO).date():
+        raise HTTPException(
+            status_code=422,
+            detail=f"Esse prazo ({data:%d/%m/%Y}) já passou. Escolha uma data a partir de hoje.",
+        )
+    return data.isoformat()
+
+
 @app.post("/prazos/interpretar")
 def interpretar_prazo_do_texto(corpo: InterpretarPrazoRequest) -> dict[str, str | None]:
     """Lê o prazo de uma resposta como "até amanhã" ou "tenho uma semana"."""
@@ -236,7 +250,9 @@ def criar_projeto(
     projeto: ProjetoRequest,
     request: Request,
 ) -> dict[str, object]:
-    prazo = projeto.prazo or _prazo_do_texto(projeto.texto)
+    # O frontend sempre manda o prazo confirmado no formulário; sem ele (outros
+    # clientes da API), o prazo é lido do texto.
+    prazo = _prazo_informado(projeto.prazo) if projeto.prazo else _prazo_do_texto(projeto.texto)
     # Sem prazo, planeja com um provisório (30 dias): o prazo só dá contexto ao
     # Planejador, e é ele quem diz se o texto é mesmo um projeto.
     prazo_planejamento = prazo or (datetime.now(config.FUSO).date() + timedelta(days=30)).isoformat()
@@ -386,7 +402,10 @@ def listar_perguntas_calibracao() -> dict[str, object]:
 def registrar_respostas_calibracao(
     respostas: list[StrictInt | None],
 ) -> dict[str, str]:
-    """Respostas das perguntas de calibração: minutos de cada tarefa, ou null (pulou).
+    """Respostas das perguntas de calibração: minutos de cada tarefa, ou null ("Não sei").
+
+    "Não sei" usa o padrão do dataset (story points da tarefa x 60 min); não há
+    mínimo de respostas.
 
     A média de minutos por story point vira o tempo de cada story point da
     conta ativa (pomodoro.MINUTOS_POR_STORY_POINT) e fica salva no perfil.

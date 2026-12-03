@@ -255,19 +255,21 @@ def test_rota_chat_stream_encaminha_as_quatro_operacoes(monkeypatch):
     assert "livres" in _texto(vista)
 
     previa_criacao = _conversar(cliente, ("usuario", "Crie estudo amanhã das 10h às 11h"))
-    assert _texto(previa_criacao).startswith("Confirma a criação")
+    assert _texto(previa_criacao).startswith("Vou criar **Estudo**")
+    cartao = next(linha for linha in previa_criacao if linha["tipo"] == "pedir_formulario")["formulario"]
+    assert cartao["acao"] == "criar" and cartao["inicio"] == inicio_evento.isoformat()
     criada = _confirmar(cliente)
     assert {"tipo": "acao_agenda", "acao": "created",
             "evento": criador.executar_json.return_value["dados"]["evento"]} in criada
 
     previa_edicao = _conversar(cliente, ("usuario", "Mude a reunião de amanhã para a Biblioteca"))
-    assert _texto(previa_edicao).startswith("Confirma a edição")
+    assert _texto(previa_edicao).startswith("Vou editar **Reunião**")
     editada = _confirmar(cliente)
     assert {"tipo": "acao_agenda", "acao": "updated",
             "evento": editor.executar_json.return_value["dados"]["evento"]} in editada
 
     previa_exclusao = _conversar(cliente, ("usuario", "Exclua a reunião de amanhã"))
-    assert _texto(previa_exclusao).startswith("Confirma a exclusão")
+    assert _texto(previa_exclusao).startswith("Vou excluir **Reunião**")
     excluida = _confirmar(cliente)
     acao_exclusao = next(linha for linha in excluida if linha.get("acao") == "deleted")
     assert acao_exclusao["evento"]["id"] == evento_existente["id"]

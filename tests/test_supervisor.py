@@ -47,10 +47,11 @@ def simular_llm(acao, dados=None, pergunta=None):
 def simular_visualizador():
     visualizador = MagicMock()
 
-    def consultar(dados):
+    def consultar(dados, **_opcoes):
         return {
             "status": "sucesso",
             "dados": {
+                "ocupados": [],
                 "livres": [
                     {
                         "inicio": dados["inicio"],
@@ -391,7 +392,8 @@ def test_horario_ocupado_nao_cria():
         "status": "sucesso",
         "dados": {
             "livres": [],
-            "total_minutos_livres": 0
+            "total_minutos_livres": 0,
+            "ocupados": [{"titulo": "Aula", "tipo": "evento", "inicio": evento["inicio"], "fim": evento["fim"]}],
         }
     }
 
@@ -407,9 +409,14 @@ def test_horario_ocupado_nao_cria():
         "Crie uma reunião amanhã das 10h às 11h"
     )
 
-    assert resposta["status"] == "erro"
-    assert supervisor.evento_pendente is None
+    # Horário ocupado: avisa a sobreposição e espera a decisão, sem criar.
+    assert resposta["status"] == "confirmacao"
+    assert "se sobrepõe a 'Aula'" in resposta["mensagem"]
+    assert supervisor.evento_pendente is not None
 
+    criador.executar_json.assert_not_called()
+
+    assert supervisor.executar("não")["status"] == "cancelado"
     criador.executar_json.assert_not_called()
 
 
@@ -764,14 +771,21 @@ def test_e_criar_durante_o_sono():
     assert "sono" in r["mensagem"]
 
 
-def test_f_criar_em_horario_ocupado():
+def test_f_criar_em_horario_ocupado_avisa_a_sobreposicao_e_deixa_decidir():
+    dados = _dados(1, 17, 19)
+    treino = {"titulo": "Treino", "tipo": "evento", "inicio": dados["inicio"], "fim": dados["fim"]}
     visualizador = MagicMock()
     visualizador.executar_json.return_value = {
-        "status": "sucesso", "dados": {"livres": [], "total_minutos_livres": 0}}
-    sup, _ = _supervisor(simular_llm("criar", _dados(1, 17, 19)), visualizador=visualizador)
+        "status": "sucesso", "dados": {"livres": [], "total_minutos_livres": 0, "ocupados": [treino]}}
+    criador = simular_criador()
+    sup, _ = _supervisor(simular_llm("criar", dados), visualizador=visualizador, criador=criador)
     r = sup.executar("Crie futebol amanhã das 17h às 19h")
-    assert r["status"] == "erro"
-    assert "livre" in r["mensagem"]
+    assert r["status"] == "confirmacao"
+    assert "se sobrepõe a 'Treino'" in r["mensagem"]
+    assert r["formulario"]["sobreposicoes"] == [{k: treino[k] for k in ("titulo", "inicio", "fim")}]
+    # A pessoa viu o aviso e decidiu agendar mesmo assim.
+    assert sup.executar("sim")["status"] == "sucesso"
+    criador.executar_json.assert_called_once()
 
 
 def test_g_confirmacao_sim_nao_e_outra_resposta():

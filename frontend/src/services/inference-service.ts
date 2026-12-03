@@ -1,6 +1,10 @@
 import type {
   CalendarAction,
   CalendarActionType,
+  ConfirmationForm,
+  ConfirmationLabels,
+  ConfirmationValues,
+  DeadlineRequest,
   MessageRole,
   ModelId,
   ProjectPlan,
@@ -38,20 +42,24 @@ export type InferenceChunk =
   | { type: "status"; value: string }
   /** Project plan from POST /projetos. */
   | { type: "project_plan"; plan: ProjectPlan }
-  /** The reply asks a yes/no question: show the Sim and Não buttons. */
-  | { type: "confirmation_request" }
+  /** The reply asks a yes/no question: show the buttons (Sim and Não unless `labels` says otherwise). */
+  | { type: "confirmation_request"; labels?: ConfirmationLabels }
+  /** The Supervisor shows an editable card (period, day, time) with Confirmar and Cancelar. */
+  | { type: "confirmation_form"; form: ConfirmationForm }
   /** Suggested answers (onboarding): buttons that send the text, typing still works. */
   | { type: "quick_replies"; options: string[] }
   /** The open question can be left: show the "Parar" button (it sends "parar"). */
   | { type: "stop_option" }
+  /** Project described: show the deadline form; the planner runs after it is sent. */
+  | { type: "deadline_request"; request: DeadlineRequest }
   /** The request was settled (scheduled, cancelled, impossible): the chat starts over next time. */
   | { type: "conversation_end" };
 
 export interface InferenceService {
   /** Streams the assistant reply. Calendar mutations arrive as `calendar_action` chunks. */
   streamChat(request: InferenceRequest, signal?: AbortSignal): AsyncGenerator<InferenceChunk>;
-  /** A click on Sim or Não for the pending question. */
-  confirm(confirmed: boolean, signal?: AbortSignal): AsyncGenerator<InferenceChunk>;
+  /** A click on Sim/Confirmar or Não/Cancelar; `values`: date and time corrected on the card. */
+  confirm(confirmed: boolean, signal?: AbortSignal, values?: ConfirmationValues): AsyncGenerator<InferenceChunk>;
 }
 
 /** One NDJSON line emitted by the backend's POST /chat/stream. */
@@ -62,11 +70,13 @@ type StreamLineDto =
   | { tipo: "sugerir_painel_manual" }
   | { tipo: "pedir_projeto" }
   | { tipo: "pedir_confirmacao" }
+  | { tipo: "pedir_formulario"; formulario: ConfirmationForm }
   | { tipo: "fim_conversa" };
 
 function toChunk(line: Exclude<StreamLineDto, { tipo: "pedir_projeto" }>): InferenceChunk {
   if (line.tipo === "fim_conversa") return { type: "conversation_end" };
   if (line.tipo === "pedir_confirmacao") return { type: "confirmation_request" };
+  if (line.tipo === "pedir_formulario") return { type: "confirmation_form", form: line.formulario };
   if (line.tipo === "token") return { type: "token", value: line.valor };
   if (line.tipo === "status") return { type: "status", value: line.valor };
   if (line.tipo === "sugerir_painel_manual") return { type: "suggest_manual_panel" };
@@ -138,7 +148,8 @@ const supervisor: InferenceService = {
       },
       signal,
     ),
-  confirm: (confirmed, signal) => streamLines("/chat/confirmar", { confirmado: confirmed }, signal),
+  confirm: (confirmed, signal, values) =>
+    streamLines("/chat/confirmar", { confirmado: confirmed, ...(values ? { valores: values } : {}) }, signal),
 };
 
 /** Onboarding answers first, then project requests to the backend planner; everything else to the Supervisor. */
@@ -156,12 +167,12 @@ export const inferenceService: InferenceService = {
     }
     yield* supervisor.streamChat(request, signal);
   },
-  async *confirm(confirmed, signal) {
+  async *confirm(confirmed, signal, values) {
     // The question may come from the planner (kept here) or from the Supervisor (backend).
     if (awaitingProjectAnswer()) {
       yield* answerProjectPlanner(confirmed, signal);
       return;
     }
-    yield* supervisor.confirm(confirmed, signal);
+    yield* supervisor.confirm(confirmed, signal, values);
   },
 };

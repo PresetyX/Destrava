@@ -1,11 +1,16 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { SYSTEM_PROMPT } from "@/lib/assistant-rules";
-import { createId } from "@/lib/format";
+import { createId, formatLongDate } from "@/lib/format";
 import { DEFAULT_MODEL_ID } from "@/lib/models";
-import type { ChatMessage, ModelId } from "@/lib/types";
+import type { ChatMessage, ConfirmationValues, ModelId } from "@/lib/types";
 import { ApiError, isAbortError, request } from "@/services/http";
-import { resetProjectPlanner, updatePendingDependencies } from "@/services/project-planner";
+import {
+  cancelDeadlineRequest,
+  planWithDeadline,
+  resetProjectPlanner,
+  updatePendingDependencies,
+} from "@/services/project-planner";
 import {
   type InferenceChunk,
   type InferenceMessage,
@@ -27,8 +32,15 @@ interface ChatState {
   conversationEnded: boolean;
   selectModel: (modelId: ModelId) => void;
   sendMessage: (text: string) => Promise<void>;
-  /** A click on Sim or Não below the assistant message that asked the question. */
-  answerConfirmation: (messageId: string, confirmed: boolean) => Promise<void>;
+  /**
+   * A click on Sim or Não (or Confirmar or Cancelar on a confirmation card) below the assistant
+   * message that asked. `values`: date and time corrected on the card.
+   */
+  answerConfirmation: (messageId: string, confirmed: boolean, values?: ConfirmationValues) => Promise<void>;
+  /** The deadline form was sent (YYYY-MM-DD): plans the project with that date. */
+  confirmDeadline: (messageId: string, deadline: string) => Promise<void>;
+  /** "Cancelar" on the deadline form: the project is not planned and the chat is free again. */
+  cancelDeadline: (messageId: string) => Promise<void>;
   /** The user edited "Depende de" on a plan card that still waits for Sim or Não. */
   setTaskDependencies: (messageId: string, step: number, dependsOn: number[]) => void;
   stopGenerating: () => void;
@@ -40,9 +52,18 @@ interface ChatState {
 // Kept outside the store: an AbortController is not serializable state.
 let activeRequest: AbortController | null = null;
 
-/** True while a question waits for the Sim or Não buttons: typing is blocked meanwhile. */
-export const selectAwaitingAnswer = (state: ChatState): boolean =>
-  state.messages.some((message) => message.confirmation === "pending");
+/**
+ * What blocks typing right now: a question waiting for the Sim or Não buttons, or the deadline
+ * form of the latest message (date or "Cancelar"). Null when the user can type.
+ */
+export const selectBlockedBy = (state: ChatState): "confirmation" | "card" | "deadline" | null => {
+  const pending = state.messages.find((message) => message.confirmation === "pending");
+  if (pending) return pending.confirmationForm ? "card" : "confirmation";
+  return state.messages.at(-1)?.deadlineRequest?.status === "pending" ? "deadline" : null;
+};
+
+/** True while typing is blocked (see selectBlockedBy). */
+export const selectAwaitingAnswer = (state: ChatState): boolean => selectBlockedBy(state) !== null;
 
 /** Clears every pending step: the planner flow here and the Supervisor's "sim/não" on the backend. */
 function startOver(): Promise<void> {
@@ -109,11 +130,15 @@ export const useChatStore = create<ChatState>()(
             } else if (chunk.type === "project_plan") {
               patchMessage(reply.id, () => ({ projectPlan: chunk.plan }));
             } else if (chunk.type === "confirmation_request") {
-              patchMessage(reply.id, () => ({ confirmation: "pending" }));
+              patchMessage(reply.id, () => ({ confirmation: "pending", confirmationLabels: chunk.labels }));
+            } else if (chunk.type === "confirmation_form") {
+              patchMessage(reply.id, () => ({ confirmation: "pending", confirmationForm: chunk.form }));
             } else if (chunk.type === "quick_replies") {
               patchMessage(reply.id, () => ({ quickReplies: chunk.options }));
             } else if (chunk.type === "stop_option") {
               patchMessage(reply.id, () => ({ canStop: true }));
+            } else if (chunk.type === "deadline_request") {
+              patchMessage(reply.id, () => ({ deadlineRequest: { ...chunk.request, status: "pending" } }));
             } else if (chunk.type === "conversation_end") {
               patchMessage(reply.id, () => ({ endsConversation: true }));
               set({ conversationEnded: true });
@@ -173,17 +198,66 @@ export const useChatStore = create<ChatState>()(
           );
         },
 
-        async answerConfirmation(messageId, confirmed) {
+        async answerConfirmation(messageId, confirmed, values) {
           const question = get().messages.find((message) => message.id === messageId);
           if (get().isGenerating || question?.confirmation !== "pending") return;
+          const card = question.confirmationForm;
 
           // Marked before the request: a double click cannot answer twice.
-          patchMessage(messageId, () => ({ confirmation: "answered" }));
-          const delivered = await exchange(confirmed ? "Sim" : "Não", (_history, _modelId, signal) =>
-            inferenceService.confirm(confirmed, signal),
+          patchMessage(messageId, (message) => ({
+            confirmation: "answered",
+            ...(message.confirmationForm
+              ? { confirmationForm: { ...message.confirmationForm, answer: { confirmed, values } } }
+              : {}),
+          }));
+          const labels = card
+            ? card.acao === "criar"
+              ? { yes: "Agendar", no: "Cancelar" }
+              : { yes: "Confirmar", no: "Cancelar" }
+            : (question.confirmationLabels ?? { yes: "Sim", no: "Não" });
+          const label = confirmed ? labels.yes : labels.no;
+          const delivered = await exchange(label, (_history, _modelId, signal) =>
+            inferenceService.confirm(confirmed, signal, values),
           );
           // The request failed: bring the buttons back so the student can try again.
-          if (!delivered) patchMessage(messageId, () => ({ confirmation: "pending" }));
+          if (!delivered) {
+            patchMessage(messageId, (message) => ({
+              confirmation: "pending",
+              ...(message.confirmationForm
+                ? { confirmationForm: { ...message.confirmationForm, answer: undefined } }
+                : {}),
+            }));
+          }
+        },
+
+        async confirmDeadline(messageId, deadline) {
+          const form = get().messages.find((message) => message.id === messageId)?.deadlineRequest;
+          if (get().isGenerating || form?.status !== "pending") return;
+
+          // Marked before the request: a double click cannot plan twice.
+          patchMessage(messageId, (message) => ({
+            deadlineRequest: { ...message.deadlineRequest!, status: "confirmed", confirmed: deadline },
+          }));
+          const delivered = await exchange(
+            `Prazo de entrega: ${formatLongDate(`${deadline}T12:00:00`)}`,
+            (_history, modelId, signal) => planWithDeadline(form.id, deadline, modelId, signal),
+          );
+          // The request failed: bring the form back so the student can send it again.
+          if (!delivered) {
+            patchMessage(messageId, (message) => ({
+              deadlineRequest: { ...message.deadlineRequest!, status: "pending", confirmed: undefined },
+            }));
+          }
+        },
+
+        async cancelDeadline(messageId) {
+          const form = get().messages.find((message) => message.id === messageId)?.deadlineRequest;
+          if (get().isGenerating || form?.status !== "pending") return;
+
+          patchMessage(messageId, (message) => ({
+            deadlineRequest: { ...message.deadlineRequest!, status: "cancelled" },
+          }));
+          await exchange("Cancelar", () => cancelDeadlineRequest(form.id));
         },
 
         setTaskDependencies(messageId, step, dependsOn) {

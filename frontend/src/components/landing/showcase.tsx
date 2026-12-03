@@ -125,7 +125,7 @@ const CAPABILITIES: Capability[] = [
     title: "Agendar, editar e excluir",
     summary: "Compromissos pelo chat ou pelo painel, sempre com confirmação.",
     details:
-      "Peça um evento com o dia e os horários de início e fim, mude o horário de um compromisso ou apague um evento. O Supervisor mostra o que vai mudar e espera o seu Sim. Um evento por pedido; no painel Agenda você faz o mesmo à mão.",
+      "Peça um evento com o dia e os horários de início e fim, mude o horário de um compromisso ou apague um evento. O Supervisor mostra o que vai mudar num cartão editável, avisa se o horário se sobrepõe a outro evento e espera a sua confirmação. Um evento por pedido; no painel Agenda você faz o mesmo à mão.",
     example: "Marque estudar cálculo amanhã das 14h às 16h",
   },
   {
@@ -226,8 +226,8 @@ const LAYERS: Layer[] = [
     name: "Chat",
     role: "Onde você pede",
     description:
-      "Você escreve em português do dia a dia. A resposta chega em tempo real, o plano vira um cartão em que você ajusta as dependências, e toda mudança na agenda espera o seu Sim ou Não.",
-    tags: ["Linguagem natural", "Respostas em tempo real", "Confirmação por botões"],
+      "Você escreve em português do dia a dia. A resposta chega em tempo real, o plano vira um cartão em que você ajusta as dependências, e antes de consultar ou mudar a agenda você confere o dia e o horário num cartão editável.",
+    tags: ["Linguagem natural", "Respostas em tempo real", "Confirmação editável"],
   },
   {
     id: "supervisor",
@@ -438,7 +438,7 @@ const SCENARIOS: Record<
     statuses: ["ok", "ok", "ok"],
     responseTitle: "Resposta da ferramenta (por evento)",
     responseNote:
-      "Depois do seu Sim na prévia, o Supervisor chama a ferramenta de criação uma vez para cada parte de etapa. Toda ferramenta devolve o mesmo formato.",
+      "Depois que você clica em Agendar na prévia, o Supervisor chama a ferramenta de criação uma vez para cada parte de etapa. Toda ferramenta devolve o mesmo formato.",
     response: `{
   "status": "sucesso",
   "acao": "evento_criado",
@@ -458,7 +458,7 @@ const SCENARIOS: Record<
     statuses: ["ok", "ok", "ok"],
     responseTitle: "Resposta da ferramenta",
     responseNote:
-      "O Supervisor entende o pedido, mostra o evento e só chama a ferramenta de criação depois do seu Sim.",
+      "O Supervisor entende o pedido, mostra o evento e só chama a ferramenta de criação depois que você clica em Agendar.",
     response: `{
   "status": "sucesso",
   "acao": "evento_criado",
@@ -617,7 +617,7 @@ export function Showcase() {
       <Section
         id="automacao"
         eyebrow="Automação da agenda"
-        title="Nada muda na sua agenda sem o seu Sim"
+        title="Nada muda na sua agenda sem a sua confirmação"
         lead="Compare um plano de projeto, um comando direto e um evento inválido: as três passam pelas mesmas etapas."
       >
         <Automation />

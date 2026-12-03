@@ -17,27 +17,29 @@ const FEATURES: Feature[] = [
     icon: ListChecks,
     title: "Planejar projetos",
     description:
-      "Descreva o projeto (onde ele roda, as funcionalidades e as tecnologias) e o prazo: eu divido em etapas, estimo o esforço com story points e encaixo nos seus horários livres. Antes de agendar, você marca no cartão de quais etapas cada uma depende, e eu só crio os eventos depois do seu Sim.",
+      "Descreva o projeto (onde ele roda, as funcionalidades e as tecnologias) e o prazo: eu divido em etapas, estimo o esforço com story points e encaixo nos seus horários livres. Antes de agendar, você marca no cartão de quais etapas cada uma depende, e eu só crio os eventos depois que você confirma o plano e clica em Agendar.",
     example:
       "Quero criar um app de receitas para celular em React Native, com backend em Node.js e banco PostgreSQL: cadastro e login, busca de receitas por ingrediente, favoritos e lista de compras. Prazo de 3 semanas.",
   },
   {
     icon: Eye,
     title: "Visualizar a agenda",
-    description: "Pergunte pelos seus horários livres, pelos eventos de um dia ou por conflitos.",
+    description:
+      "Pergunte pelos seus horários livres, pelos eventos de um dia ou por conflitos. Antes de consultar, eu mostro o período que entendi para você conferir ou ajustar.",
     example: "Quais horários livres eu tenho amanhã?",
   },
   {
     icon: CalendarPlus,
     title: "Agendar compromissos",
     description:
-      "Peça para marcar um evento no Google Agenda, com o dia e os horários de início e fim. Eu mostro como vai ficar e espero você confirmar.",
+      "Peça para marcar um evento no Google Agenda, com o dia e os horários de início e fim. Eu mostro o dia e o horário num cartão, você ajusta se precisar e confirma.",
     example: "Marque estudar cálculo amanhã das 14h às 16h",
   },
   {
     icon: PencilLine,
     title: "Editar e excluir eventos",
-    description: "Mude o horário ou o nome de um evento, ou apague um, também pelo chat e sempre com confirmação.",
+    description:
+      "Mude o horário ou o nome de um evento, ou apague um, também pelo chat. Na edição, você confere o novo dia e horário no cartão; na exclusão, confere o evento antes de apagar.",
     example: "Mude a reunião de sexta para das 16h às 17h",
   },
   {

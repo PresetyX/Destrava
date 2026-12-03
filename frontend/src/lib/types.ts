@@ -122,10 +122,82 @@ export interface ChatMessage {
   statusText?: string;
   /** The request was settled in this turn: the next message starts a new conversation. */
   endsConversation?: boolean;
+  /** Labels of the yes/no buttons ("Confirmar plano" / "Cancelar plano"); default Sim / Não. */
+  confirmationLabels?: ConfirmationLabels;
   /** A yes/no question asked in this turn: "pending" shows the Sim and Não buttons. */
   confirmation?: "pending" | "answered";
   /** Suggested answers shown as buttons under the latest message; a click sends the text. */
   quickReplies?: string[];
   /** The question can be left without changing anything: shows the "Parar" button. */
   canStop?: boolean;
+  /**
+   * Editable confirmation card (view, create, edit, delete): replaces the Sim and Não buttons.
+   * `answer` records the click once `confirmation` is "answered".
+   */
+  confirmationForm?: ConfirmationForm & { answer?: { confirmed: boolean; values?: ConfirmationValues } };
+  /** Deadline form shown before planning a project (date field with a calendar). */
+  deadlineRequest?: DeadlineRequest & {
+    /** "pending" blocks the chat until the date is sent or the planning is cancelled. */
+    status: "pending" | "confirmed" | "cancelled";
+    /** YYYY-MM-DD sent to the planner. */
+    confirmed?: string;
+  };
+}
+
+/**
+ * Editable confirmation card the Supervisor shows before acting (POST /chat/stream "pedir_formulario").
+ * Times are ISO strings in the project time zone ("2026-12-03T14:00:00-03:00"); the card edits
+ * their wall-clock date and time. "aviso": why the values sent before did not work.
+ */
+/** An event of the calendar that already takes part of the chosen time. */
+export interface OverlappingEvent {
+  titulo: string;
+  inicio: string;
+  fim: string;
+}
+
+export type ConfirmationForm =
+  | { acao: "visualizar"; tipo: "livres" | "eventos" | "conflitos"; inicio: string; fim: string; aviso?: string | null }
+  | {
+      acao: "criar";
+      titulo: string;
+      inicio: string;
+      fim: string;
+      aviso?: string | null;
+      /** Events overlapping the time: a warning, the user may still schedule. */
+      sobreposicoes?: OverlappingEvent[];
+    }
+  | {
+      acao: "editar";
+      evento: { titulo: string; inicio: string; fim: string };
+      /** Only when the edit changes the time: then the card has date and time fields. */
+      inicio?: string;
+      fim?: string;
+      sobreposicoes?: OverlappingEvent[];
+      /** Other changes (title, description, place), shown as text. */
+      alteracoes?: { titulo?: string; descricao?: string; local?: string };
+      aviso?: string | null;
+    }
+  | { acao: "excluir"; evento: { titulo: string; inicio: string; fim: string }; aviso?: string | null };
+
+/** Text of the yes and no buttons of a question. */
+export interface ConfirmationLabels {
+  yes: string;
+  no: string;
+}
+
+/** Date and time chosen on the card, without time zone ("2026-12-03T14:00"). */
+export interface ConfirmationValues {
+  inicio: string;
+  fim: string;
+}
+
+/** Deadline form for a project: the planner only runs with the date confirmed here. */
+export interface DeadlineRequest {
+  /** Only the form still waiting (this id) can send its date. */
+  id: string;
+  /** YYYY-MM-DD read from the description; pre-fills the field. */
+  detected: string | null;
+  /** Why the field is empty although a date was written (it already passed, it does not exist). */
+  notice?: string | null;
 }

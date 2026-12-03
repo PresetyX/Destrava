@@ -56,7 +56,7 @@ export function Hero({ isAuthenticated, onSignIn }: SignInProps) {
         >
           Conte ao Destrava qual projeto você quer entregar e até quando. Agentes de IA dividem o
           trabalho em etapas, estimam o esforço e encaixam tudo nos horários livres do seu Google
-          Agenda, só depois do seu Sim. Pelo mesmo chat você também consulta, agenda, edita e
+          Agenda, só depois da sua confirmação. Pelo mesmo chat você também consulta, agenda, edita e
           exclui compromissos.
         </motion.p>
 
@@ -177,9 +177,9 @@ function ChatPreview() {
               </div>
               <p className="text-sm text-slate-200">Quer que eu encaixe essas etapas nos seus horários livres?</p>
               <div className="flex gap-2">
-                <span className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium">Sim</span>
+                <span className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium">Confirmar plano</span>
                 <span className="rounded-lg border border-purple-500/25 bg-white/5 px-4 py-1.5 text-xs text-slate-300">
-                  Não
+                  Cancelar plano
                 </span>
               </div>
             </div>
