@@ -1,7 +1,7 @@
 """Supervisor do Destrava: interpreta, valida, coordena e solicita confirmação.
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable, Literal
 import re
 import unicodedata
@@ -152,6 +152,303 @@ def _normalizar(texto: str) -> str:
     """Apenas para identificar datas/horários escritos pelo estudante."""
     letras = unicodedata.normalize("NFD", texto.casefold())
     return "".join(c for c in letras if unicodedata.category(c) != "Mn")
+
+
+def _normalizar_escopo_exclusao(escopo: str | None) -> str | None:
+    if not isinstance(escopo, str):
+        return None
+    valor = _normalizar(escopo.strip())
+    return {
+        "ocorrencia": "ocorrencia",
+        "uma_ocorrencia": "ocorrencia",
+        "somente_esta": "ocorrencia",
+        "so_esta": "ocorrencia",
+        "todas": "todas",
+        "todas_as_ocorrencias": "todas",
+        "serie_inteira": "todas",
+        "esta_e_seguintes": "esta_e_seguintes",
+        "esta_e_as_seguintes": "esta_e_seguintes",
+        "a_partir_de": "esta_e_seguintes",
+    }.get(valor.replace(" ", "_"))
+
+
+def _interpretar_escopo_exclusao(pedido: str) -> str | None:
+    texto = _normalizar(pedido)
+    if re.search(r"\b(?:esta|essa)\s+e\s+(?:as?\s+)?(?:seguintes|proximas)\b", texto):
+        return "esta_e_seguintes"
+    if re.search(
+        r"\ba partir (?:de|desta|dessa)\b|"
+        r"\b(?:desta|dessa)\s+(?:data\s+)?em diante\b",
+        texto,
+    ):
+        return "esta_e_seguintes"
+    if re.search(
+        r"\b(?:todas?\s+(?:as?\s+)?ocorrencias|todas?\s+(?:as?\s+)?"
+        r"(?:instancias|repeticoes)|serie\s+(?:inteira|toda)|"
+        r"toda\s+a\s+serie|a\s+serie)\b",
+        texto,
+    ):
+        return "todas"
+    if re.search(
+        r"\b(?:so|somente|apenas)\s+(?:(?:a\s+)?(?:esta|essa)\s+)?"
+        r"(?:ocorrencia|instancia)\b|"
+        r"\b(?:uma|unica)\s+(?:ocorrencia|instancia)\b",
+        texto,
+    ):
+        return "ocorrencia"
+    return _normalizar_escopo_exclusao(pedido)
+
+
+def _remover_escopo_da_pergunta_de_exclusao(mensagem: str) -> str:
+    pergunta = re.sub(
+        r"\s*,?\s*(?:e\s+)?(?:qual|que)\s+(?:o\s+)?escopo\s+"
+        r"de\s+exclus[aã]o\b.*?(?=[.!?]|$)",
+        "",
+        mensagem,
+        flags=re.IGNORECASE,
+    )
+    pergunta = pergunta.rstrip(" ,;:")
+    return f"{pergunta}." if pergunta else "Informe o título e a data do evento que deseja excluir."
+
+
+_PEDIDO_RECORRENCIA = re.compile(
+    r"\b(?:recorrent\w*|repet\w*|diari\w*|semanal\w*|mensal\w*|"
+    r"quinzen\w*|bimestral\w*|trimestr\w*|anual\w*|a cada\b|"
+    r"todos?\s+(?:os?\s+)?dias?|todas?\s+(?:as?\s+)?semanas?|"
+    r"todos?\s+(?:os?\s+)?mes(?:es)?|todos?\s+(?:os?\s+)?trimestres?|"
+    r"todos?\s+(?:os?\s+)?anos?|todos?\s+(?:primeiro|primeira|ultimo|ultima)\b|"
+    r"cada\s+(?:(?:\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s+)?"
+    r"(?:dia|dias|semana|semanas|mes|meses|trimestre|trimestres|ano|anos)|"
+    r"(?:\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)"
+    r"\s+vez(?:es)?\s+por\s+(?:dia|dias|semana|semanas|mes|meses)|"
+    r"semana\s+sim|"
+    r"(?:todas?\s+(?:as?\s+)?|cada\s+)(?:segunda|seg|terca|ter|quarta|qua|quinta|qui|"
+    r"sexta|sex|sabado|sab|domingo|dom))\b"
+)
+_NUMEROS_INTERVALO = {
+    "um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4,
+    "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10,
+}
+_DIAS_RRULE = (
+    (r"\b(?:segunda(?:s)?(?:[- ]feira)?|seg)\b", "MO", "seg"),
+    (r"\b(?:terca(?:s)?(?:[- ]feira)?|ter)\b", "TU", "ter"),
+    (r"\b(?:quarta(?:s)?(?:[- ]feira)?|qua)\b", "WE", "qua"),
+    (r"\b(?:quinta(?:s)?(?:[- ]feira)?|qui)\b", "TH", "qui"),
+    (r"\b(?:sexta(?:s)?(?:[- ]feira)?|sex)\b", "FR", "sex"),
+    (r"\b(?:sabado(?:s)?|sab)\b", "SA", "sáb"),
+    (r"\b(?:domingo(?:s)?|dom)\b", "SU", "dom"),
+)
+_MESES = {
+    "janeiro": 1, "fevereiro": 2, "marco": 3, "abril": 4,
+    "maio": 5, "junho": 6, "julho": 7, "agosto": 8,
+    "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12,
+}
+
+
+def _data_limite_recurrencia(
+    texto: str, data_inicio: date
+) -> tuple[date | None, str | None]:
+    """Interpreta a data explícita depois de "até" numa recorrência."""
+    normalizado = _normalizar(texto)
+    limite = re.search(r"\bate\b(.*)$", normalizado)
+    if limite is None:
+        return None, None
+
+    trecho = limite.group(1)
+    encontrado: date | None = None
+    iso = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", trecho)
+    brasileiro = re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b", trecho)
+    por_extenso = re.search(
+        r"\b(\d{1,2})\s+de\s+(" + "|".join(_MESES) + r")(?:\s+de\s+(\d{4}))?\b",
+        trecho,
+    )
+    try:
+        if iso:
+            encontrado = date(*(int(parte) for parte in iso.groups()))
+        elif brasileiro:
+            dia, mes = (int(brasileiro.group(i)) for i in (1, 2))
+            ano = int(brasileiro.group(3)) if brasileiro.group(3) else data_inicio.year
+            if ano < 100:
+                ano += 2000
+            encontrado = date(ano, mes, dia)
+        elif por_extenso:
+            dia = int(por_extenso.group(1))
+            mes = _MESES[por_extenso.group(2)]
+            ano = int(por_extenso.group(3)) if por_extenso.group(3) else data_inicio.year
+            encontrado = date(ano, mes, dia)
+    except ValueError:
+        return None, "A data final da recorrência não existe. Informe uma data válida."
+
+    if encontrado is None:
+        return None, "Informe uma data final válida depois de 'até' (por exemplo, 31/03/2027)."
+
+    ano_explicito = bool(iso or (brasileiro and brasileiro.group(3)) or (por_extenso and por_extenso.group(3)))
+    if not ano_explicito and encontrado < data_inicio:
+        try:
+            encontrado = encontrado.replace(year=encontrado.year + 1)
+        except ValueError:
+            return None, "A data final da recorrência não existe. Informe uma data válida."
+    if encontrado < data_inicio:
+        return None, "A data final da recorrência deve ser igual ou posterior ao início do evento."
+    return encontrado, None
+
+
+def _interpretar_recurrence(
+    texto: str, inicio: datetime, fim: datetime
+) -> tuple[list[str] | None, str | None, str | None]:
+    """Gera uma RRULE a partir de recorrências diárias, semanais ou mensais."""
+    normalizado = _normalizar(texto)
+    pedido = _PEDIDO_RECORRENCIA.search(normalizado)
+    if pedido is None:
+        return None, None, None
+
+    trecho = normalizado[pedido.start():]
+    ate = re.search(r"\bate\b", trecho)
+    agenda = trecho[:ate.start()] if ate else trecho
+    ate_completo = re.search(r"\bate\b", normalizado)
+    janela_recorrencia = normalizado[:ate_completo.start()] if ate_completo else normalizado
+    if re.search(
+        r"\bdias?\s+uteis\b|"
+        r"\b(?:primeir[oa]|ultim[oa])\s+(?:dia|segunda|terca|quarta|quinta|sexta)\b|"
+        r"\bsemana\s+sim\s*,?\s*semana\s+nao\b",
+        normalizado,
+    ):
+        return None, None, (
+            "Ainda não consigo representar essa regra de recorrência. "
+            "Informe uma frequência diária, semanal ou mensal com dias/datas específicos."
+        )
+    intervalo = re.search(
+        r"\bcada\s+(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)"
+        r"\s+(dia|dias|semana|semanas|mes|meses)\b",
+        normalizado,
+    )
+
+    diario = bool(re.search(
+        r"\b(?:diari\w*|todos?\s+(?:os?\s+)?dias?|cada\s+dia|vez(?:es)?\s+por\s+dia)\b",
+        agenda,
+    ))
+    semanal = bool(re.search(
+        r"\b(?:semanal\w*|semanas?|vez(?:es)?\s+por\s+semana)\b", agenda
+    ))
+    mensal = bool(re.search(r"\bmensal\w*|\bmes(?:es)?\b|vez(?:es)?\s+por\s+mes\b", agenda))
+
+    if intervalo:
+        unidade = intervalo.group(2)
+        diario = unidade.startswith("dia")
+        semanal = unidade.startswith("semana")
+        mensal = unidade.startswith("mes")
+
+    dia_mes = re.search(r"\bdia\s+(\d{1,2})\b", agenda)
+    if dia_mes and (mensal or re.search(r"\b(?:todo|cada)\s+dia\b", agenda)):
+        mensal = True
+        diario = False
+
+    dias_encontrados = [
+        (regra, rotulo)
+        for padrao, regra, rotulo in _DIAS_RRULE
+        if re.search(padrao, agenda)
+    ]
+    if dias_encontrados:
+        semanal = True
+    dias = [
+        (regra, rotulo)
+        for padrao, regra, rotulo in _DIAS_RRULE
+        if semanal and re.search(padrao, janela_recorrencia)
+    ]
+
+    frequencias = [diario, semanal, mensal]
+    if sum(frequencias) != 1:
+        return None, None, (
+            "Não consegui identificar uma frequência diária, semanal ou mensal. "
+            "Informe como o evento deve se repetir."
+        )
+    if re.search(r"\b(?:\d+|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)"
+                 r"\s+vez(?:es)?\s+por\s+(?:semana|mes)\b", agenda):
+        return None, None, (
+            "Para repetir mais de uma vez por semana ou mês, informe os dias ou as datas exatas."
+        )
+
+    if intervalo:
+        passo = int(intervalo.group(1)) if intervalo.group(1).isdigit() else _NUMEROS_INTERVALO[intervalo.group(1)]
+        if passo < 1:
+            return None, None, "O intervalo da recorrência deve ser maior que zero."
+    else:
+        passo = 1
+
+    if diario:
+        frequencia = "DAILY"
+        resumo_frequencia = "Todos os dias" if passo == 1 else f"A cada {passo} dias"
+    elif semanal:
+        frequencia = "WEEKLY"
+        if not dias:
+            dias = [(_DIAS_RRULE[inicio.weekday()][1], _DIAS_RRULE[inicio.weekday()][2])]
+        if passo == 1:
+            resumo_frequencia = "Toda " + " e ".join(rotulo for _, rotulo in dias)
+        else:
+            resumo_frequencia = (
+                f"A cada {passo} semanas, " + " e ".join(rotulo for _, rotulo in dias)
+            )
+    else:
+        frequencia = "MONTHLY"
+        dia = int(dia_mes.group(1)) if dia_mes else inicio.day
+        if not 1 <= dia <= 31:
+            return None, None, "O dia do mês da recorrência deve estar entre 1 e 31."
+        if inicio.day != dia:
+            return None, None, (
+                "A data inicial não coincide com o dia mensal pedido. "
+                "Informe uma data inicial que corresponda à recorrência."
+            )
+        resumo_frequencia = (
+            f"Todo dia {dia}" if passo == 1 else f"A cada {passo} meses, dia {dia}"
+        )
+    if semanal and _DIAS_RRULE[inicio.weekday()][1] not in {
+        regra for regra, _ in dias
+    }:
+        return None, None, (
+            "A data inicial não coincide com os dias semanais pedidos. "
+            "Ajuste a data inicial ou os dias da recorrência."
+        )
+
+    data_limite, erro_limite = _data_limite_recurrencia(texto, inicio.date())
+    if erro_limite:
+        return None, None, erro_limite
+    if data_limite is None and re.search(
+        r"\b(?:por|durante|pelos?\s+proximos?|nos?\s+proximos?)\s+"
+        r"(?:\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s+"
+        r"(?:dias?|semanas?|meses?|anos?|trimestres?|ocorrencias?|vezes)\b",
+        agenda,
+    ):
+        return None, None, (
+            "Para limitar a recorrência, informe uma data final específica "
+            "(por exemplo, 'até 31/03/2027')."
+        )
+
+    partes = [f"FREQ={frequencia}"]
+    if passo > 1:
+        partes.append(f"INTERVAL={passo}")
+    if semanal:
+        partes.append("BYDAY=" + ",".join(regra for regra, _ in dias))
+    if mensal:
+        partes.append(f"BYMONTHDAY={dia}")
+    hora_inicio = f"{inicio:%H}h" + (f"{inicio:%M}" if inicio.minute else "")
+    hora_fim = f"{fim:%H}h" + (f"{fim:%M}" if fim.minute else "")
+    resumo = (
+        f"{resumo_frequencia}, {hora_inicio}–{hora_fim}"
+    )
+    if data_limite:
+        ultimo_instante_local = (
+            datetime.combine(data_limite + timedelta(days=1), time.min, tzinfo=config.FUSO)
+            - timedelta(seconds=1)
+        )
+        ate_utc = ultimo_instante_local.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        partes.append(f"UNTIL={ate_utc}")
+        sufixo_data = (
+            data_limite.strftime("%d/%m")
+            if data_limite.year == inicio.year
+            else data_limite.strftime("%d/%m/%Y")
+        )
+        resumo += f", até {sufixo_data}"
+    return ["RRULE:" + ";".join(partes)], resumo, None
 
 
 _DIAS_DA_SEMANA = ("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
@@ -314,6 +611,7 @@ class AgenteSupervisor:
         self.evento_pendente = None
         self.cronograma_pendente = None
         self.operacao_pendente = None
+        self.exclusao_recorrente_pendente = None
 
     def interpretar_prazo(self, texto: str) -> date | None:
         """Prazo de entrega escrito no pedido ("até amanhã", "tenho uma semana", "20/12")."""
@@ -764,6 +1062,8 @@ class AgenteSupervisor:
                 "titulo": evento.get("titulo"),
                 "inicio": evento.get("inicio"),
                 "fim": evento.get("fim"),
+                "recurring_event_id": evento.get("recurring_event_id"),
+                "original_start_time": evento.get("original_start_time"),
             }, None
 
         if candidatos:
@@ -799,18 +1099,22 @@ class AgenteSupervisor:
             mensagem = f"Não encontrei '{titulo.strip()}' nessa data.{complemento} Confira o título e a data."
         return None, {"status": "esclarecimento", "acao": "esclarecer", "mensagem": mensagem}
 
-    def _preparar_operacao_evento(self, acao: str, dados: dict | None) -> dict:
+    def _preparar_operacao_evento(
+        self, acao: str, dados: dict | None, pedido: str = ""
+    ) -> dict:
         """Resolve o alvo e deixa edição/exclusão aguardando confirmação."""
         dados_esperados = {"titulo_evento", "data_evento"}
         dados_opcionais = {"hora_evento"}
         if acao == "editar":
             dados_esperados.add("alteracoes")
+        elif acao == "excluir":
+            dados_opcionais.add("escopo_exclusao")
         if acao == "editar" and isinstance(dados, dict):
             if not dados_esperados.issubset(dados) or set(dados) - dados_esperados - dados_opcionais:
                 return {"status": "esclarecimento", "acao": "esclarecer",
                         "mensagem": "Informe o título e a data do evento, além dos campos que deseja alterar."}
             alteracoes = dados.get("alteracoes")
-            campos_validos = {"titulo", "inicio", "fim", "descricao", "local"}
+            campos_validos = {"titulo", "inicio", "fim", "descricao", "local", "recurrence"}
             if not isinstance(alteracoes, dict) or not alteracoes or set(alteracoes) - campos_validos:
                 return {"status": "esclarecimento", "acao": "esclarecer",
                         "mensagem": "Diga quais informações do evento deseja alterar."}
@@ -840,7 +1144,46 @@ class AgenteSupervisor:
             return {"status": "erro", "acao": acao,
                     "mensagem": "O evento localizado não tem um ID válido. Nenhuma alteração foi feita."}
 
-        entrada = {"id": evento["id"], **(alteracoes or {})}
+        escopo = None
+        if acao == "excluir":
+            if pedido:
+                escopo = _interpretar_escopo_exclusao(pedido)
+            else:
+                escopo = _normalizar_escopo_exclusao(dados.get("escopo_exclusao"))
+            recorrente = bool(evento.get("recurring_event_id"))
+            if recorrente and escopo is None:
+                self.exclusao_recorrente_pendente = {"evento": evento}
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": "Esse evento faz parte de uma série recorrente. O que você quer excluir?",
+                    "quick_replies": [
+                        "Só esta ocorrência",
+                        "Todas as ocorrências",
+                        "Esta e as seguintes",
+                    ],
+                }
+            if not recorrente:
+                escopo = "ocorrencia"
+
+        id_exclusao = evento["id"]
+        entrada = {"id": id_exclusao, **(alteracoes or {})}
+        if acao == "excluir":
+            recorrente = bool(evento.get("recurring_event_id"))
+            if recorrente:
+                entrada["escopo"] = escopo
+            if escopo in ("todas", "esta_e_seguintes") and recorrente:
+                id_exclusao = evento.get("recurring_event_id")
+                if not isinstance(id_exclusao, str) or not id_exclusao:
+                    return {"status": "erro", "acao": acao,
+                            "mensagem": "Não consegui identificar a série recorrente. Nenhuma alteração foi feita."}
+                entrada["id"] = id_exclusao
+            if escopo == "esta_e_seguintes":
+                original_start_time = evento.get("original_start_time")
+                if not isinstance(original_start_time, str) or not original_start_time:
+                    return {"status": "erro", "acao": acao,
+                            "mensagem": "Não consegui identificar o início original desta ocorrência. Nenhuma alteração foi feita."}
+                entrada["inicio_original"] = original_start_time
         self.operacao_pendente = {"acao": acao, "entrada": entrada, "evento": evento}
         inicio = datetime.fromisoformat(evento["inicio"])
         fim = datetime.fromisoformat(evento["fim"])
@@ -848,10 +1191,27 @@ class AgenteSupervisor:
         if fim.date() == inicio.date():
             quando += f"-{fim:%H:%M}"
         if acao == "excluir":
-            mensagem = f"Confirma a exclusão de '{evento['titulo']}' em {quando}? Responda 'sim' ou 'não'."
+            if evento.get("recurring_event_id"):
+                escopos = {
+                    "ocorrencia": "somente esta ocorrência",
+                    "todas": "todas as ocorrências da série",
+                    "esta_e_seguintes": "esta ocorrência e todas as seguintes",
+                }
+                mensagem = (
+                    f"Confirma excluir {escopos[escopo]} de '{evento['titulo']}' "
+                    f"(a partir de {quando})? Responda 'sim' ou 'não'."
+                )
+            else:
+                mensagem = (
+                    f"Confirma a exclusão de '{evento['titulo']}' em {quando}? "
+                    "Responda 'sim' ou 'não'."
+                )
         else:
             descricao = []
-            rotulos = {"titulo": "título", "inicio": "início", "fim": "fim", "descricao": "descrição", "local": "local"}
+            rotulos = {
+                "titulo": "título", "inicio": "início", "fim": "fim",
+                "descricao": "descrição", "local": "local", "recurrence": "recorrência",
+            }
             for campo, valor in alteracoes.items():
                 exibido = valor
                 if campo in ("inicio", "fim"):
@@ -892,8 +1252,16 @@ class AgenteSupervisor:
                     "dados": {"evento": evento}}
 
         evento = operacao["evento"]
+        escopo = operacao["entrada"].get("escopo", "ocorrencia")
+        mensagem_exclusao = {
+            "ocorrencia": f"A ocorrência de '{evento['titulo']}' foi excluída com sucesso.",
+            "todas": f"Todas as ocorrências de '{evento['titulo']}' foram excluídas com sucesso.",
+            "esta_e_seguintes": (
+                f"'{evento['titulo']}' e as ocorrências seguintes foram excluídas com sucesso."
+            ),
+        }[escopo]
         return {"status": "sucesso", "acao": acao,
-                "mensagem": f"Evento '{evento['titulo']}' excluído com sucesso.",
+                "mensagem": mensagem_exclusao,
                 "dados": {"evento_id": evento["id"], "titulo": evento["titulo"], "evento": evento}}
 
     def executar(self, pedido: str) -> dict:
@@ -910,6 +1278,31 @@ class AgenteSupervisor:
                 return self._confirmar_operacao_evento(True)
             return {"status": "confirmacao", "acao": self.operacao_pendente["acao"],
                     "mensagem": "Responda 'sim' para confirmar ou 'não' para cancelar a operação."}
+
+        if self.exclusao_recorrente_pendente is not None:
+            escopo = _normalizar_escopo_exclusao(
+                _interpretar_escopo_exclusao(pedido) or pedido
+            )
+            if escopo is None:
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": "Escolha uma opção para definir quais ocorrências excluir.",
+                    "quick_replies": [
+                        "Só esta ocorrência",
+                        "Todas as ocorrências",
+                        "Esta e as seguintes",
+                    ],
+                }
+            evento = self.exclusao_recorrente_pendente["evento"]
+            self.exclusao_recorrente_pendente = None
+            dados = {
+                "titulo_evento": evento["titulo"],
+                "data_evento": str(evento["inicio"])[:10],
+                "hora_evento": str(evento["inicio"])[11:16],
+                "escopo_exclusao": escopo,
+            }
+            return self._preparar_operacao_evento("excluir", dados)
 
         # A única mensagem contextual é 'sim'/'não' para um evento já confirmado na prévia.
         # No chat web a resposta vem dos botões (POST /chat/confirmar); o texto
@@ -960,6 +1353,8 @@ class AgenteSupervisor:
 
         if interpretacao.acao == "esclarecer":
             mensagem = (interpretacao.pergunta or "Informações insuficientes.").strip()
+            if re.search(r"\bescopo\s+de\s+exclusao\b", _normalizar(mensagem)):
+                mensagem = _remover_escopo_da_pergunta_de_exclusao(mensagem)
             # A LLM às vezes já pede o novo pedido: não repetir.
             if "novo pedido" not in _normalizar(mensagem):
                 mensagem += " Envie um novo pedido completo."
@@ -1016,7 +1411,12 @@ class AgenteSupervisor:
 
         if interpretacao.acao == "criar":
             dados = interpretacao.dados
-            if not isinstance(dados, dict) or set(dados) != {"titulo", "inicio", "fim"}:
+            obrigatorios = {"titulo", "inicio", "fim"}
+            if (
+                not isinstance(dados, dict)
+                or not obrigatorios.issubset(dados)
+                or set(dados) - obrigatorios - {"recurrence"}
+            ):
                 return {"status": "esclarecimento", "acao": "esclarecer",
                         "mensagem": "Informe título, data, início e término em um novo pedido completo."}
             try:
@@ -1031,6 +1431,32 @@ class AgenteSupervisor:
 
             inicio = datetime.fromisoformat(evento["inicio"])
             fim = datetime.fromisoformat(evento["fim"])
+            recorrencia_pedida = _PEDIDO_RECORRENCIA.search(_normalizar(pedido)) is not None
+            resumo_recurrence = None
+            if recorrencia_pedida:
+                recurrence, resumo_recurrence, erro_recurrence = _interpretar_recurrence(
+                    pedido, inicio, fim
+                )
+                if erro_recurrence or recurrence is None:
+                    return {
+                        "status": "esclarecimento",
+                        "acao": "esclarecer",
+                        "mensagem": (
+                            "Não consegui entender a recorrência. "
+                            f"{erro_recurrence or 'Informe se ela é diária, semanal ou mensal.'}"
+                        ),
+                    }
+                evento["recurrence"] = recurrence
+            elif evento.get("recurrence"):
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": (
+                        "Não consegui identificar uma recorrência no pedido. "
+                        "Informe se o evento deve se repetir diariamente, semanalmente ou mensalmente."
+                    ),
+                }
+
             if not _horario_acordado(inicio, fim):
                 return {"status": "erro", "acao": "criar",
                         "mensagem": ("Não é possível criar eventos durante o sono "
@@ -1039,13 +1465,24 @@ class AgenteSupervisor:
                 return {"status": "erro", "acao": "criar", "mensagem": "Não consegui confirmar esse horário como livre. Nenhum evento foi criado."}
 
             self.evento_pendente = evento
+            if resumo_recurrence:
+                mensagem_confirmacao = (
+                    f"Confirma a criação de '{evento['titulo']}' "
+                    f"({resumo_recurrence})? Responda 'sim' ou 'não'."
+                )
+            else:
+                mensagem_confirmacao = (
+                    f"Confirma a criação de '{evento['titulo']}' "
+                    f"no dia {inicio:%d/%m/%Y}, das {inicio:%H:%M} às {fim:%H:%M}? "
+                    "Responda 'sim' ou 'não'."
+                )
             return {"status": "confirmacao", "acao": "criar",
-                    "mensagem": (f"Confirma a criação de '{evento['titulo']}' "
-                                 f"no dia {inicio:%d/%m/%Y}, das {inicio:%H:%M} às {fim:%H:%M}? "
-                                 "Responda 'sim' ou 'não'.")}
+                    "mensagem": mensagem_confirmacao}
 
         if interpretacao.acao in ("editar", "excluir"):
-            return self._preparar_operacao_evento(interpretacao.acao, interpretacao.dados)
+            return self._preparar_operacao_evento(
+                interpretacao.acao, interpretacao.dados, pedido=pedido
+            )
 
         return self._indisponivel(interpretacao.acao)
 

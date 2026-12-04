@@ -408,7 +408,7 @@ Todas as rotas estão em [`docs/api.md`](docs/api.md). Resumo:
 | `GET /calendar/events`, `GET /calendar/events/{id}` | Eventos do Google Agenda (padrão: ontem até +60 dias) |
 | `POST /calendar/events`, `PUT /calendar/events/{id}`, `DELETE /calendar/events/{id}` | Agentes Criar, Editar e Excluir |
 | `POST /calendar/events/{id}/concluir` | Conclui uma etapa do plano e atualiza a média de minutos por story point |
-| `POST /chat/stream` | Chat com o Supervisor (NDJSON: `status`, `token`, `acao_agenda`, `sugerir_painel_manual`, `pedir_projeto`, `fim_conversa`) |
+| `POST /chat/stream` | Chat com o Supervisor (NDJSON: `status`, `token`, `acao_agenda`, `pedir_confirmacao`, `quick_replies`, `sugerir_painel_manual`, `pedir_projeto`, `fim_conversa`) |
 | `POST /chat/confirmar`, `POST /chat/reiniciar` | Botões Sim/Não; limpa confirmações pendentes |
 | `POST /projetos` | Planejador + story points (`prazo` opcional) |
 | `POST /prazos/interpretar` | Lê um prazo em texto ("até amanhã", "20/12") |

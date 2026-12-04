@@ -19,7 +19,7 @@ Classe `AgenteEditar` em `destrava/tools/editar.py`, mesmo formato de resposta d
 ### Entrada
 
 ```json
-{ "id": "abc123", "titulo": "Reunião com o time", "inicio": "2026-11-20T15:00", "fim": "2026-11-20T16:00" }
+{ "id": "abc123", "titulo": "Reunião com o time", "inicio": "2026-11-20T15:00", "fim": "2026-11-20T16:00", "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO"] }
 ```
 
 | Campo | Regra |
@@ -28,6 +28,7 @@ Classe `AgenteEditar` em `destrava/tools/editar.py`, mesmo formato de resposta d
 | `titulo` | Opcional; se vier, não pode ficar vazio |
 | `inicio`, `fim` | Opcionais, mas **vêm juntos** e `inicio` deve ser anterior a `fim`. Sem fuso, valem no horário de `config.FUSO` |
 | `descricao`, `local` | Opcionais |
+| `recurrence` | Opcional; lista de linhas `RRULE`, `EXRULE`, `RDATE` ou `EXDATE`. `DTSTART` e `DTEND` não são permitidos. Campo ausente mantém a recorrência atual; lista vazia a remove |
 
 Campos ausentes ficam como estão no Google (o agente envia só o que mudou). Sem nenhum campo para mudar, o Google não recebe PATCH e a resposta traz o evento como está.
 

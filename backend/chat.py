@@ -10,6 +10,7 @@ Contrato (frontend/src/services/inference-service.ts):
         {"tipo": "pedir_projeto"}                     pedido de plano: a próxima mensagem vai ao Planejador
         {"tipo": "fim_conversa"}                      pedido concluído: a próxima mensagem abre outra conversa
         {"tipo": "pedir_confirmacao"}                 mostrar os botões Sim e Não
+        {"tipo": "quick_replies", "opcoes": [...]}    mostrar opções de esclarecimento
 
 POST /chat/confirmar {"confirmado": bool} é o clique em um desses botões e
 responde no mesmo formato NDJSON. No chat web, texto digitado nunca confirma:
@@ -190,6 +191,10 @@ def _linhas_da_resposta(resposta: dict) -> Iterator[str]:
     if pede_confirmacao:
         yield _linha({"tipo": "pedir_confirmacao"})
 
+    opcoes = resposta.get("quick_replies")
+    if isinstance(opcoes, list) and all(isinstance(opcao, str) for opcao in opcoes):
+        yield _linha({"tipo": "quick_replies", "opcoes": opcoes})
+
     # O pedido chegou ao fim: o frontend encerra a conversa e a próxima mensagem
     # começa outra (o Supervisor não tem memória, então não há o que continuar).
     if conversa_terminou(resposta):
@@ -213,6 +218,7 @@ def zerar_supervisor(supervisor: AgenteSupervisor) -> None:
     supervisor.evento_pendente = None
     supervisor.cronograma_pendente = None
     supervisor.operacao_pendente = None
+    supervisor.exclusao_recorrente_pendente = None
 
 
 @router.post("/chat/reiniciar", status_code=204)

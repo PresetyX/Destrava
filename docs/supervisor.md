@@ -11,14 +11,14 @@ O Supervisor é a porta de entrada do chat. Ele recebe o pedido em texto livre, 
 | Pedido | Ação (`acao`) | O que acontece |
 |---|---|---|
 | Consultar a agenda ("o que tenho livre?" / "o que tenho agendado?" / "há conflitos?") | `visualizar` | Escolhe horários livres, eventos marcados ou sobreposições conforme o pedido; uma data sem horário consulta o dia inteiro |
-| Criar um evento | `criar` | A LLM interpreta o pedido; o código valida os dados, data futura, sono e disponibilidade, e pede confirmação antes de chamar Criar |
-| Editar um evento | `editar` | Localiza pelo título e data originais; se houver um único resultado, mostra as alterações e pede confirmação antes de chamar Editar |
-| Excluir um evento | `excluir` | Localiza pelo título e data originais; se houver um único resultado, pede confirmação antes de chamar Excluir |
+| Criar um evento | `criar` | O Supervisor reconhece recorrências diárias, semanais e mensais, valida dias, data inicial e data final, mostra um resumo legível e pede confirmação. Recorrências ambíguas ou não suportadas pedem esclarecimento |
+| Editar um evento | `editar` | Localiza pelo título e data originais; se houver um único resultado, mostra as alterações e pede confirmação antes de chamar Editar. A recorrência pode ser alterada com linhas RFC 5545 |
+| Excluir um evento | `excluir` | Localiza pelo título e data originais. Para uma ocorrência recorrente, pergunta por botões se o escopo não foi informado: só esta ocorrência, todas ou esta e as seguintes. A escolha é seguida por confirmação Sim/Não |
 | Pedido de projeto | `planejar` | O Supervisor não planeja: devolve `status: "indisponivel"` com `acao: "planejar"`, e quem chamou encaminha o texto ao Planejador (no chat web, `backend/chat.py` emite `pedir_projeto`; no `cli.py`, a opção 5 chama o fluxo da opção 4). O agendamento do plano usa `preparar_agendamento` e `confirmar_agendamento` (abaixo), pelas rotas `POST /projetos/agendar` e `/confirmar` ou pela CLI |
 | Pedido incompleto | `esclarecer` | Devolve uma pergunta ao usuário |
 | Fora do escopo | `fora_escopo` | O Supervisor responde "Não entendi. Você quer criar um evento, visualizar sua agenda ou planejar um projeto?" e a próxima mensagem segue o roteamento normal |
 
-O Supervisor interpreta só a **última mensagem** (sem histórico) e guarda **uma** confirmação pendente por vez (`evento_pendente`, `operacao_pendente` ou `cronograma_pendente`). Edição e exclusão exigem título e data de início originais; se houver mais de um evento com o mesmo título na data, o usuário informa também o horário de início. Para visualizar conflitos, ele lista os eventos envolvidos e o intervalo de sobreposição. Por isso o backend mantém uma instância por processo, com lock: uso local, uma pessoa por backend.
+O Supervisor interpreta só a **última mensagem** (sem histórico) e guarda **uma** confirmação pendente por vez (`evento_pendente`, `operacao_pendente` ou `cronograma_pendente`), além de um esclarecimento de escopo pendente para exclusão recorrente (`exclusao_recorrente_pendente`). Edição e exclusão exigem título e data de início originais; se houver mais de um evento com o mesmo título na data, o usuário informa também o horário de início. Para visualizar conflitos, ele lista os eventos envolvidos e o intervalo de sobreposição. Por isso o backend mantém uma instância por processo, com lock: uso local, uma pessoa por backend.
 
 ## Resposta
 
@@ -28,7 +28,7 @@ Dicionário com `status`, `acao`, `mensagem` e, quando há, `dados`. No agendame
 |---|---|
 | `sucesso`, `parcial` | Executado (`parcial`: parte dos eventos de um plano foi criada) |
 | `confirmacao` | Aguardando "sim" ou "não" |
-| `esclarecimento` | Faltou informação; `mensagem` traz a pergunta |
+| `esclarecimento` | Faltou informação; `mensagem` traz a pergunta e, quando aplicável, `quick_replies` com as opções de botões |
 | `cancelado` | O usuário respondeu "não"; nada foi criado |
 | `indisponivel` | O Supervisor não faz essa ação pelo texto (`planejar`, `fora_escopo`), ou a edição é ambígua e deve ir para o painel (`encerrar_conversa`) |
 | `erro` | Falha ou pedido inválido; nada foi criado |
@@ -73,4 +73,5 @@ Os testes simulam o Google e o Ollama. Scripts manuais (precisam do Ollama): `py
 
 - Não guarda histórico nem mais de uma confirmação pendente.
 - Edição e exclusão localizam pelo título e data informados; correspondências incertas pedem esclarecimento, nunca executam automaticamente.
+- A exclusão “esta e as seguintes” encurta RRULE e filtra RDATE na série; regra com `COUNT` é recusada explicitamente para evitar alterar a série de forma incorreta.
 - O LLM pequeno pode errar a interpretação: depois da interpretação, o Supervisor valida por código (`PedidoCriacao`, data futura, horário de sono e agenda livre) e sempre pede confirmação antes de criar.

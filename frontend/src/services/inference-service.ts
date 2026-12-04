@@ -62,11 +62,13 @@ type StreamLineDto =
   | { tipo: "sugerir_painel_manual" }
   | { tipo: "pedir_projeto" }
   | { tipo: "pedir_confirmacao" }
+  | { tipo: "quick_replies"; opcoes: string[] }
   | { tipo: "fim_conversa" };
 
 function toChunk(line: Exclude<StreamLineDto, { tipo: "pedir_projeto" }>): InferenceChunk {
   if (line.tipo === "fim_conversa") return { type: "conversation_end" };
   if (line.tipo === "pedir_confirmacao") return { type: "confirmation_request" };
+  if (line.tipo === "quick_replies") return { type: "quick_replies", options: line.opcoes };
   if (line.tipo === "token") return { type: "token", value: line.valor };
   if (line.tipo === "status") return { type: "status", value: line.valor };
   if (line.tipo === "sugerir_painel_manual") return { type: "suggest_manual_panel" };

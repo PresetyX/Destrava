@@ -158,6 +158,33 @@ def test_criar_no_passado_volta_erro_legivel(cliente):
     assert resposta["erro"]["mensagem"] == "Não é permitido criar eventos no passado."
 
 
+def test_criar_e_editar_evento_com_recurrence(cliente, servico):
+    recurrence = ["RRULE:FREQ=WEEKLY;BYDAY=MO"]
+    criado = cliente.post(
+        "/calendar/events",
+        json={
+            "titulo": "Reunião",
+            "inicio": _amanha(9),
+            "fim": _amanha(10),
+            "recurrence": recurrence,
+        },
+    ).json()
+    id_evento = criado["dados"]["evento"]["id"]
+    assert servico.banco[id_evento]["recurrence"] == recurrence
+
+    editado = cliente.put(
+        f"/calendar/events/{id_evento}",
+        json={
+            "titulo": "Reunião semanal",
+            "inicio": _amanha(9),
+            "fim": _amanha(10),
+            "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=TU"],
+        },
+    ).json()
+    assert editado["status"] == "sucesso"
+    assert editado["dados"]["evento"]["recurrence"] == ["RRULE:FREQ=WEEKLY;BYDAY=TU"]
+
+
 def test_editar_com_fim_antes_do_inicio_falha_sem_chamar_o_google(cliente, servico):
     servico.banco["a"] = {"id": "a", "summary": "A", "start": {"dateTime": _amanha(9)}, "end": {"dateTime": _amanha(10)}}
     resposta = cliente.put(

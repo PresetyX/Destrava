@@ -40,6 +40,8 @@ export interface CalendarEvent {
   location: string;
   /** Link to the event on Google Calendar, when the backend provides one. */
   link?: string;
+  /** RFC 5545 recurrence lines from Google Calendar, when available. */
+  recurrence?: string[];
   syncStatus: SyncStatus;
   updatedAt: string;
   /** Goal this slot belongs to when it was scheduled by an AI plan; absent for manual events. */
@@ -53,7 +55,7 @@ export interface CalendarEvent {
 export type CalendarEventInput = Pick<
   CalendarEvent,
   "title" | "description" | "start" | "end" | "location"
->;
+> & Pick<CalendarEvent, "recurrence">;
 
 export type CalendarActionType = "created" | "updated" | "deleted";
 

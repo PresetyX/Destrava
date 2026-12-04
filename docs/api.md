@@ -12,8 +12,8 @@ O frontend só fala com esta API. Erros de validação voltam como `422`; as rot
 | `POST /auth/logout` | Encerra a sessão no frontend (`204`); o token continua salvo |
 | `GET /calendar/events` | Lista os eventos (padrão: de ontem até +60 dias; aceita `inicio` e `fim`) |
 | `GET /calendar/events/{id}` | Um evento |
-| `POST /calendar/events` | Cria (agente [Criar](criar.md)) |
-| `PUT /calendar/events/{id}` | Edita (agente [Editar](editar.md)) |
+| `POST /calendar/events` | Cria (agente [Criar](criar.md)); aceita `recurrence` como lista RFC 5545 |
+| `PUT /calendar/events/{id}` | Edita (agente [Editar](editar.md)); aceita `recurrence` como lista RFC 5545 |
 | `DELETE /calendar/events/{id}` | Exclui (agente [Excluir](excluir.md)) |
 | `POST /calendar/events/{id}/concluir` | Marca uma etapa do plano como concluída. Entrada: `{"tempo_gasto_minutos": 1 a 1440}`. O tempo entra na média de minutos por story point |
 
@@ -34,6 +34,8 @@ Linhas do NDJSON de `/chat/stream`:
 | `status` | Progresso antes da resposta |
 | `token` | Pedaço do texto da resposta |
 | `acao_agenda` | Evento criado (`acao: "created"` e o `evento`) |
+| `pedir_confirmacao` | Mostrar os botões Sim e Não |
+| `quick_replies` | Mostrar botões de resposta para uma pergunta de esclarecimento (`opcoes: [...]`) |
 | `sugerir_painel_manual` | A IA não fez o pedido (ex.: editar ou excluir); oferecer o painel Agenda |
 | `pedir_projeto` | Pedido de plano sem projeto descrito: a próxima mensagem vai para o Planejador |
 | `fim_conversa` | Pedido concluído: a próxima mensagem abre outra conversa |

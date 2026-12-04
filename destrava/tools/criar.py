@@ -61,7 +61,7 @@ def validar_dados_evento(dados: dict) -> dict:
         "inicio": pedido.inicio.isoformat(),
         "fim": pedido.fim.isoformat(),
     }
-    for campo in ("descricao", "local", "meta"):
+    for campo in ("descricao", "local", "meta", "recurrence"):
         valor = getattr(pedido, campo)
         if valor:
             resultado[campo] = valor
@@ -107,6 +107,8 @@ def criar_evento_google(dados: dict, servico) -> dict:
         corpo["description"] = evento["descricao"]
     if evento.get("local"):
         corpo["location"] = evento["local"]
+    if evento.get("recurrence"):
+        corpo["recurrence"] = evento["recurrence"]
     if evento.get("meta"):
         corpo["extendedProperties"] = {"private": {"meta": evento["meta"]}}
 
@@ -196,7 +198,7 @@ class AgenteCriar:
         # 3. MEIO: cria o evento no Google Calendar.
         opcionais = {
             campo: getattr(pedido, campo)
-            for campo in ("descricao", "local", "meta")
+            for campo in ("descricao", "local", "meta", "recurrence")
             if getattr(pedido, campo)
         }
         try:

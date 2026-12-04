@@ -68,6 +68,29 @@ def test_criar_json_cria_evento_e_devolve_envelope_de_sucesso():
     corpo = servico.events.return_value.insert.call_args.kwargs["body"]
     assert corpo["summary"] == "Reunião"  # título sem espaços sobrando
     assert corpo["start"]["dateTime"] == inicio.isoformat()
+    assert "recurrence" not in corpo
+
+
+def test_criar_json_envia_e_devolve_recorrencia():
+    inicio, fim = _amanha(14), _amanha(15)
+    recurrence = ["RRULE:FREQ=WEEKLY;BYDAY=MO"]
+    google_evento = {
+        **_evento_google(inicio, fim),
+        "recurrence": recurrence,
+    }
+    servico = _servico_que_cria(google_evento)
+
+    with patch.object(criar, "get_service", return_value=servico):
+        saida = criar.AgenteCriar().executar_json({
+            "titulo": "Reunião",
+            "inicio": inicio.isoformat(),
+            "fim": fim.isoformat(),
+            "recurrence": recurrence,
+        })
+
+    assert saida["status"] == "sucesso"
+    assert saida["dados"]["evento"]["recurrence"] == recurrence
+    assert servico.events.return_value.insert.call_args.kwargs["body"]["recurrence"] == recurrence
 
 
 def test_criar_json_aceita_texto_json_e_data_sem_fuso():
@@ -110,6 +133,8 @@ def test_criar_json_avisa_quando_o_google_devolve_outro_periodo():
         {"titulo": "X", "inicio": "2099-01-01T11:00", "fim": "2099-01-01T10:00"},
         {"titulo": "X", "inicio": "2020-01-01T10:00", "fim": "2020-01-01T11:00"},
         {"titulo": "X", "inicio": "não é data", "fim": "2099-01-01T11:00"},
+        {"titulo": "X", "inicio": "2099-01-01T10:00", "fim": "2099-01-01T11:00",
+         "recurrence": ["DTSTART:20990101T100000"]},
         "isso não é json",
     ],
 )

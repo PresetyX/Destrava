@@ -106,6 +106,11 @@ export function EventDetails({ event }: { event: CalendarEvent }) {
         <Field icon={MapPin} label="Localização">
           {event.location || <Empty>Sem localização definida</Empty>}
         </Field>
+        {event.recurrence && event.recurrence.length > 0 && (
+          <Field icon={RefreshCw} label="Recorrência">
+            <span className="break-all font-mono text-xs">{event.recurrence.join("\n")}</span>
+          </Field>
+        )}
         <Field icon={RefreshCw} label="Status de sincronização da agenda">
           <span
             role="status"

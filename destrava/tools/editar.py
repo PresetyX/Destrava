@@ -23,7 +23,14 @@ from pydantic import BaseModel, ValidationError, field_validator, model_validato
 
 from destrava.core import config
 from destrava.core.google_client import atualizar_evento, get_service, obter_evento
-from destrava.core.models import ErroInfo, Etapa, Fluxo, Periodo, RespostaAgente
+from destrava.core.models import (
+    ErroInfo,
+    Etapa,
+    Fluxo,
+    Periodo,
+    RespostaAgente,
+    validar_recurrence,
+)
 
 
 class PedidoEdicao(BaseModel):
@@ -39,6 +46,7 @@ class PedidoEdicao(BaseModel):
     fim: datetime | None = None
     descricao: str | None = None
     local: str | None = None
+    recurrence: list[str] | None = None
 
     @field_validator("id", mode="before")
     @classmethod
@@ -53,6 +61,11 @@ class PedidoEdicao(BaseModel):
         if valor is not None and not valor.strip():
             raise ValueError("O título do evento não pode ficar vazio.")
         return valor.strip() if valor is not None else None
+
+    @field_validator("recurrence")
+    @classmethod
+    def _recorrencia_valida(cls, valor: list[str] | None) -> list[str] | None:
+        return validar_recurrence(valor)
 
     @field_validator("inicio", "fim")
     @classmethod
@@ -95,6 +108,8 @@ def montar_alteracoes(pedido: PedidoEdicao) -> dict[str, Any]:
         alteracoes["description"] = pedido.descricao
     if pedido.local is not None:
         alteracoes["location"] = pedido.local
+    if pedido.recurrence is not None:
+        alteracoes["recurrence"] = pedido.recurrence
     if pedido.inicio is not None and pedido.fim is not None:
         alteracoes["start"] = {"dateTime": pedido.inicio.isoformat(), "timeZone": str(config.FUSO)}
         alteracoes["end"] = {"dateTime": pedido.fim.isoformat(), "timeZone": str(config.FUSO)}
@@ -150,7 +165,7 @@ def evento_resumido(evento: dict[str, Any]) -> dict[str, Any]:
     fim = evento.get("end", {})
     privado = evento.get("extendedProperties", {}).get("private", {})
     meta = privado.get("meta")
-    resumo = {
+    resumo: dict[str, Any] = {
         "id": evento.get("id"),
         "titulo": evento.get("summary") or "(sem título)",
         "inicio": inicio.get("dateTime") or inicio.get("date"),
@@ -159,6 +174,8 @@ def evento_resumido(evento: dict[str, Any]) -> dict[str, Any]:
         "descricao": evento.get("description") or "",
         "local": evento.get("location") or "",
     }
+    if evento.get("recurrence") is not None:
+        resumo["recurrence"] = evento["recurrence"]
     if meta:
         resumo["meta"] = meta
     if privado.get("concluido") == "true":

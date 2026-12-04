@@ -126,6 +126,7 @@ class EventoEscrita(BaseModel):
     fim: str
     descricao: str | None = None
     local: str | None = None
+    recurrence: list[str] | None = None
     meta: str | None = None
 
 

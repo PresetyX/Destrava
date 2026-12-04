@@ -201,6 +201,33 @@ def test_editar_titulo_de_evento_antigo_continua_valendo():
     assert resposta["status"] == "sucesso"
 
 
+def test_editar_envia_recurrence_e_rejeita_dtstart():
+    servico = _servico_com_evento(_hora(1, 9), _hora(1, 10))
+    recurrence = ["RRULE:FREQ=WEEKLY;BYDAY=MO"]
+
+    resposta = AgenteEditar(servico=servico).executar_json(
+        {"id": "a", "recurrence": recurrence}
+    )
+
+    assert resposta["status"] == "sucesso"
+    assert servico.events().patch.call_args.kwargs["body"]["recurrence"] == recurrence
+
+    servico.events().patch.reset_mock()
+    resposta = AgenteEditar(servico=servico).executar_json(
+        {"id": "a", "recurrence": []}
+    )
+    assert resposta["status"] == "sucesso"
+    assert servico.events().patch.call_args.kwargs["body"]["recurrence"] == []
+
+    servico.events().patch.reset_mock()
+    resposta = AgenteEditar(servico=servico).executar_json(
+        {"id": "a", "recurrence": ["DTSTART:20990101T090000"]}
+    )
+    assert resposta["status"] == "erro"
+    assert "DTSTART" in resposta["erro"]["mensagem"]
+    servico.events().patch.assert_not_called()
+
+
 # ---------------------------------------------------------------- planejador
 
 

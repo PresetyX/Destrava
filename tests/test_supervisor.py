@@ -9,6 +9,8 @@ import json
 from datetime import datetime, timedelta, time
 from unittest.mock import MagicMock
 
+import pytest
+
 from destrava.agents.supervisor import AgenteSupervisor
 from destrava.core import config
 
@@ -359,6 +361,150 @@ def test_confirmacao_sim_cria_evento():
     assert supervisor.evento_pendente is None
 
 
+def test_criacao_recorrente_preserva_as_linhas_ate_confirmacao():
+    hoje = datetime.now(config.FUSO).date()
+    dias_ate_segunda = (0 - hoje.weekday()) % 7 or 7
+    inicio = datetime.combine(
+        hoje + timedelta(days=dias_ate_segunda), time(10), tzinfo=config.FUSO
+    )
+    evento = {
+        "titulo": "Reunião",
+        "inicio": inicio.isoformat(),
+        "fim": (inicio + timedelta(hours=1)).isoformat(),
+        "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO"],
+    }
+    criador = simular_criador()
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        criador=criador,
+        consultar_llm=simular_llm("criar", evento),
+    )
+
+    confirmacao = supervisor.executar("Crie uma reunião toda segunda-feira")
+    assert confirmacao["status"] == "confirmacao"
+    assert "Toda seg, 10h–11h" in confirmacao["mensagem"]
+    assert supervisor.evento_pendente["recurrence"] == evento["recurrence"]
+
+    resposta = supervisor.executar("sim")
+    assert resposta["status"] == "sucesso"
+    criador.executar_json.assert_called_once_with(evento)
+
+
+@pytest.mark.parametrize(
+    ("frequencia", "regra", "resumo", "tipo_data"),
+    [
+        ("todos os dias", "RRULE:FREQ=DAILY", "Todos os dias", "amanha"),
+        ("cada terça e quinta", "RRULE:FREQ=WEEKLY;BYDAY=TU,TH", "Toda ter e qui", "terca"),
+        ("todo dia 15 de cada mês", "RRULE:FREQ=MONTHLY;BYMONTHDAY=15", "Todo dia 15", "dia_15"),
+    ],
+)
+def test_supervisor_interpreta_recorrencia_e_resume_ate_data(
+    frequencia, regra, resumo, tipo_data
+):
+    hoje = datetime.now(config.FUSO).date()
+    if tipo_data == "amanha":
+        data_inicio = hoje + timedelta(days=1)
+    elif tipo_data == "terca":
+        dias_ate_terca = (1 - hoje.weekday()) % 7 or 7
+        data_inicio = hoje + timedelta(days=dias_ate_terca)
+    else:
+        mes = hoje.month + (hoje.day >= 15)
+        ano = hoje.year + (mes > 12)
+        data_inicio = hoje.replace(year=ano, month=(mes - 1) % 12 + 1, day=15)
+    inicio = datetime.combine(
+        data_inicio, time(18), tzinfo=config.FUSO
+    )
+    fim = inicio + timedelta(hours=1)
+    limite = inicio.date() + timedelta(days=90)
+    evento = {
+        "titulo": "Reunião",
+        "inicio": inicio.isoformat(),
+        "fim": fim.isoformat(),
+    }
+    criador = simular_criador()
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        criador=criador,
+        consultar_llm=simular_llm("criar", evento),
+    )
+
+    resposta = supervisor.executar(
+        f"Crie uma reunião em {inicio:%d/%m/%Y} das 18h às 19h, {frequencia} "
+        f"até {limite:%d/%m/%Y}"
+    )
+
+    assert resposta["status"] == "confirmacao"
+    regra_gerada = supervisor.evento_pendente["recurrence"][0]
+    assert regra_gerada.startswith(regra)
+    assert ";UNTIL=" in regra_gerada
+    assert f"{resumo}, 18h–19h, até {limite:%d/%m/%Y}" in resposta["mensagem"]
+    criador.executar_json.assert_not_called()
+    resposta_final = supervisor.executar("sim")
+    assert resposta_final["status"] == "sucesso"
+    assert criador.executar_json.call_args.args[0]["recurrence"] == [regra_gerada]
+
+
+def test_recorrencia_nao_reconhecida_pede_esclarecimento_sem_criar():
+    evento = evento_teste()
+    criador = simular_criador()
+    visualizador = simular_visualizador()
+    supervisor = AgenteSupervisor(
+        visualizador=visualizador,
+        criador=criador,
+        consultar_llm=simular_llm("criar", evento),
+    )
+
+    resposta = supervisor.executar(
+        "Crie uma reunião amanhã das 10h às 11h, a cada quinzena"
+    )
+
+    assert resposta["status"] == "esclarecimento"
+    assert "Não consegui entender a recorrência" in resposta["mensagem"]
+    assert supervisor.evento_pendente is None
+    visualizador.executar_json.assert_not_called()
+    criador.executar_json.assert_not_called()
+
+
+def test_recorrencia_com_data_final_invalida_pede_esclarecimento():
+    visualizador = simular_visualizador()
+    criador = simular_criador()
+    supervisor = AgenteSupervisor(
+        visualizador=visualizador,
+        criador=criador,
+        consultar_llm=simular_llm("criar", evento_teste()),
+    )
+
+    resposta = supervisor.executar(
+        "Crie uma reunião amanhã das 10h às 11h todos os dias até 31/02/2027"
+    )
+
+    assert resposta["status"] == "esclarecimento"
+    assert "data final da recorrência não existe" in resposta["mensagem"]
+    assert supervisor.evento_pendente is None
+    visualizador.executar_json.assert_not_called()
+    criador.executar_json.assert_not_called()
+
+
+def test_recorrencia_com_duracao_sem_data_exata_pede_esclarecimento():
+    visualizador = simular_visualizador()
+    criador = simular_criador()
+    supervisor = AgenteSupervisor(
+        visualizador=visualizador,
+        criador=criador,
+        consultar_llm=simular_llm("criar", evento_teste()),
+    )
+
+    resposta = supervisor.executar(
+        "Crie uma reunião amanhã das 10h às 11h toda semana por quatro semanas"
+    )
+
+    assert resposta["status"] == "esclarecimento"
+    assert "data final específica" in resposta["mensagem"]
+    assert supervisor.evento_pendente is None
+    visualizador.executar_json.assert_not_called()
+    criador.executar_json.assert_not_called()
+
+
 # TESTE 6 - Verifica o cancelamento com "não".
 def test_confirmacao_nao_cancela():
     evento = evento_teste()
@@ -490,6 +636,44 @@ def test_edicao_localiza_evento_e_so_edita_apos_confirmacao():
     editor.executar_json.assert_called_once_with({"id": "evt-1", "titulo": "Reunião atualizada"})
 
 
+def test_edicao_encaminha_recurrence_apos_confirmacao():
+    evento = evento_teste()
+    evento_agenda = {
+        "id": "evt-recorrente",
+        "titulo": evento["titulo"],
+        "inicio": evento["inicio"],
+        "fim": evento["fim"],
+        "tipo": "evento",
+    }
+    recurrence = ["RRULE:FREQ=WEEKLY;BYDAY=MO"]
+    editor = MagicMock()
+    editor.executar_json.return_value = {
+        "status": "sucesso",
+        "dados": {"evento": {**evento_agenda, "recurrence": recurrence}},
+    }
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos([evento_agenda]),
+        editor=editor,
+        consultar_llm=simular_llm(
+            "editar",
+            {
+                "titulo_evento": "Reunião",
+                "data_evento": evento["inicio"][:10],
+                "alteracoes": {"recurrence": recurrence},
+            },
+        ),
+    )
+
+    confirmacao = supervisor.executar("Torne a reunião semanal")
+    assert confirmacao["status"] == "confirmacao"
+    resposta = supervisor.executar("sim")
+
+    assert resposta["status"] == "sucesso"
+    editor.executar_json.assert_called_once_with(
+        {"id": "evt-recorrente", "recurrence": recurrence}
+    )
+
+
 def test_exclusao_cancela_sem_chamar_agente():
     evento = evento_teste()
     evento_agenda = {
@@ -542,6 +726,113 @@ def test_exclusao_chama_agente_apos_confirmacao():
     assert resposta["status"] == "sucesso"
     assert resposta["acao"] == "excluir"
     excluidor.executar_json.assert_called_once_with({"id": "evt-3"})
+
+
+def test_exclusao_recorrente_pergunta_escopo_com_botoes_e_confirma_depois():
+    evento = evento_teste()
+    evento_agenda = {
+        "id": "evt-instancia",
+        "titulo": evento["titulo"],
+        "inicio": evento["inicio"],
+        "fim": evento["fim"],
+        "tipo": "evento",
+        "recurring_event_id": "evt-serie",
+        "original_start_time": evento["inicio"],
+    }
+    excluidor = MagicMock()
+    excluidor.executar_json.return_value = {"status": "sucesso"}
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos([evento_agenda]),
+        excluidor=excluidor,
+        consultar_llm=simular_llm(
+            "excluir",
+            {"titulo_evento": "Reunião", "data_evento": evento["inicio"][:10]},
+        ),
+    )
+
+    esclarecimento = supervisor.executar("Exclua a reunião de amanhã")
+    assert esclarecimento["status"] == "esclarecimento"
+    assert esclarecimento["quick_replies"] == [
+        "Só esta ocorrência",
+        "Todas as ocorrências",
+        "Esta e as seguintes",
+    ]
+    excluidor.executar_json.assert_not_called()
+
+    confirmacao = supervisor.executar("Esta e as seguintes")
+    assert confirmacao["status"] == "confirmacao"
+    assert "esta ocorrência e todas as seguintes" in confirmacao["mensagem"]
+    excluidor.executar_json.assert_not_called()
+
+    resposta = supervisor.executar("sim")
+    assert resposta["status"] == "sucesso"
+    excluidor.executar_json.assert_called_once_with(
+        {
+            "id": "evt-serie",
+            "escopo": "esta_e_seguintes",
+            "inicio_original": evento["inicio"],
+        }
+    )
+
+
+def test_esclarecimento_de_exclusao_nao_pergunta_o_escopo():
+    pergunta = (
+        "Para excluir o evento 'Teste', por favor, informe a data exata de início "
+        "(mês e ano), o horário do evento e qual escopo de exclusão você deseja "
+        "('ocorrencia', 'todas' ou 'esta_e_seguintes')."
+    )
+    supervisor = AgenteSupervisor(
+        consultar_llm=simular_llm("esclarecer", pergunta=pergunta),
+    )
+
+    resposta = supervisor.executar("Exclua o evento 'Teste'")
+
+    assert resposta["status"] == "esclarecimento"
+    assert "data exata de início" in resposta["mensagem"]
+    assert "horário do evento" in resposta["mensagem"]
+    assert "escopo" not in resposta["mensagem"].lower()
+    assert "Envie um novo pedido completo." in resposta["mensagem"]
+
+
+@pytest.mark.parametrize(
+    ("escopo", "id_esperado", "pedido"),
+    [
+        ("ocorrencia", "evt-instancia", "Exclua somente esta ocorrência da reunião de amanhã"),
+        ("todas", "evt-serie", "Exclua todas as ocorrências da reunião de amanhã"),
+    ],
+)
+def test_exclusao_recorrente_encaminha_o_escopo_escolhido(escopo, id_esperado, pedido):
+    evento = evento_teste()
+    evento_agenda = {
+        "id": "evt-instancia",
+        "titulo": evento["titulo"],
+        "inicio": evento["inicio"],
+        "fim": evento["fim"],
+        "tipo": "evento",
+        "recurring_event_id": "evt-serie",
+        "original_start_time": evento["inicio"],
+    }
+    excluidor = MagicMock()
+    excluidor.executar_json.return_value = {"status": "sucesso"}
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos([evento_agenda]),
+        excluidor=excluidor,
+        consultar_llm=simular_llm(
+            "excluir",
+            {
+                "titulo_evento": "Reunião",
+                "data_evento": evento["inicio"][:10],
+                "escopo_exclusao": escopo,
+            },
+        ),
+    )
+
+    confirmacao = supervisor.executar(pedido)
+    assert confirmacao["status"] == "confirmacao"
+    supervisor.executar("sim")
+    excluidor.executar_json.assert_called_once_with(
+        {"id": id_esperado, "escopo": escopo}
+    )
 
 
 def test_eventos_ambiguos_pedem_horario_sem_escrever_na_agenda():

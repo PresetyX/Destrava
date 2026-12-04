@@ -79,6 +79,25 @@ def test_evento_criado_vira_acao_agenda():
     assert acoes == [{"tipo": "acao_agenda", "acao": "created", "evento": evento}]
 
 
+def test_esclarecimento_emite_respostas_rapidas_para_botoes():
+    opcoes = ["Só esta ocorrência", "Todas as ocorrências", "Esta e as seguintes"]
+    linhas = _conversar(
+        _cliente(
+            SupervisorFalso(
+                {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": "Qual escopo deseja excluir?",
+                    "quick_replies": opcoes,
+                }
+            )
+        ),
+        ("usuario", "Exclua a reunião recorrente"),
+    )
+
+    assert {"tipo": "quick_replies", "opcoes": opcoes} in linhas
+
+
 def test_cronograma_parcial_envia_os_eventos_que_foram_criados():
     criados = [{"id": "1", "titulo": "A", "inicio": "x", "fim": "y"},
                {"id": "2", "titulo": "B", "inicio": "x", "fim": "y"}]
