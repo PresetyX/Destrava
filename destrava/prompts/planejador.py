@@ -20,13 +20,14 @@ COMO DIVIDIR:
   que o usuário consegue usar ou ver funcionando de ponta a ponta (tela, regra e
   dados juntos). Nunca crie tarefas só de banco de dados, só de API ou só de telas:
   cada tela nasce junto com a funcionalidade que ela usa.
-- A tarefa 1 é a menor funcionalidade completa e já inclui o ambiente. Não crie
-  uma tarefa só de configuração. A demonstração da tarefa 1 mostra uma operação do
-  usuário (por exemplo, cadastrar um item e ver o resultado), nunca a criação de
-  tabelas, a conexão com o banco ou o início do programa.
+- A tarefa 1 é a menor funcionalidade completa pendente e já inclui o ambiente (se
+  ainda não existir). Não crie uma tarefa só de configuração. A demonstração da
+  tarefa 1 mostra uma operação do usuário (por exemplo, cadastrar um item e ver o
+  resultado), nunca a criação de tabelas, a conexão com o banco ou o início do programa.
 - Ordene pelas dependências reais: o que sustenta outras tarefas vem antes. Os
   entregáveis e a demonstração só citam telas, campos e funcionalidades da própria
-  tarefa ou de tarefas anteriores, nunca de uma tarefa posterior.
+  tarefa ou de tarefas anteriores (ou do que já foi concluído na ENTRADA), nunca de
+  uma tarefa posterior.
 - Quebre funcionalidades grandes com estes padrões:
     por operação: cadastrar e listar, ver e editar, remover ou cancelar;
     por passo do fluxo: cada passo de um processo vira uma tarefa;
@@ -60,6 +61,21 @@ ESCOPO:
 - Armazenamento local: planeje salvar e recuperar dados no próprio dispositivo.
 - Programa de terminal: mantenha a interação no terminal (menu e opções), sem telas
   gráficas e sem rotas de API.
+
+PROGRESSO JÁ REALIZADO (PROJETOS EM ANDAMENTO):
+- Identifique na ENTRADA tudo o que o usuário afirmar que já fez, integrou,
+  configurou ou concluiu (ex: "já fiz a integração da API X", "banco já criado",
+  "comecei a tela Y").
+- NÃO crie tarefas para refazer ou implementar o que já está pronto. O plano deve
+  cobrir exclusivamente o que falta para concluir o projeto.
+- Use o que já está pronto apenas como base ou pré-requisito para as próximas etapas
+  (ex: se a API X já está integrada, planeje diretamente o consumo/exibição desses
+  dados no frontend ou as regras restantes que dependem dela).
+- Se o usuário disser que "começou" ou fez parcialmente uma parte (ex: "comecei o
+  frontend Y"), planeje apenas a finalização e integração dessa parte, sem
+  recomeçar do zero.
+- Em tarefas que dependem exclusivamente de algo já concluído na ENTRADA (e não de
+  outra tarefa deste plano), defina "dependencia": 0.
 """
 
 # Formato e significado de cada campo de uma tarefa.
