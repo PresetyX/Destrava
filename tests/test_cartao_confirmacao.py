@@ -74,6 +74,13 @@ def _pedir(cliente, interpretacoes, interpretacao: dict, texto: str = "pedido") 
     return _linhas(cliente.post("/chat/stream", json={"mensagens": [{"papel": "usuario", "conteudo": texto}]}))
 
 
+def _pedir_operacao(cliente, interpretacoes, interpretacao: dict) -> list[dict]:
+    """Editar/excluir: confirma o cartão da busca (evento, dia e hora) e devolve o cartão da operação."""
+    busca = _pedir(cliente, interpretacoes, interpretacao)
+    assert _cartao(busca)["acao"] == "buscar"
+    return _confirmar(cliente)
+
+
 def _confirmar(cliente, confirmado=True, valores=None) -> list[dict]:
     corpo = {"confirmado": confirmado} | ({"valores": valores} if valores else {})
     return _linhas(cliente.post("/chat/confirmar", json=corpo))
@@ -109,7 +116,12 @@ def test_visualizar_mostra_o_periodo_e_so_consulta_depois_de_confirmar(cenario):
     assert cartao["acao"] == "visualizar" and cartao["tipo"] == "livres"
     assert cartao["inicio"].startswith(AMANHA.isoformat())
     assert "pedir_confirmacao" not in [l["tipo"] for l in previa]
-    assert _texto(previa).startswith("Vou consultar seus horários livres")
+    # O texto diz o que vai verificar e que ainda não verificou: o "dia inteiro"
+    # é o período da busca, não um resultado ("o dia todo está livre").
+    assert _texto(previa).startswith(
+        f"Vou verificar na sua agenda **quais horários estão livres** no dia {AMANHA:%d/%m/%Y}, entre 00:00 e 23:59."
+    )
+    assert "Ainda não consultei" in _texto(previa)
     assert consultas == []
 
     resultado = _confirmar(cliente)
@@ -203,7 +215,7 @@ def test_criar_com_horario_que_nao_serve_volta_o_cartao(cenario, valores, motivo
 def test_editar_sem_mudar_horario_nao_tem_campos_de_data(cenario):
     """Só local, título ou descrição: o cartão mostra as mudanças, sem calendário."""
     cliente, interpretacoes, *_ = cenario
-    previa = _pedir(cliente, interpretacoes, EDITAR)
+    previa = _pedir_operacao(cliente, interpretacoes, EDITAR)
     cartao = _cartao(previa)
     assert cartao["acao"] == "editar"
     assert cartao["evento"]["titulo"] == "Reunião"
@@ -214,7 +226,7 @@ def test_editar_sem_mudar_horario_nao_tem_campos_de_data(cenario):
 
 def test_editar_horario_mostra_o_dia_e_o_horario_e_aplica_a_correcao(cenario):
     cliente, interpretacoes, _, _, editor, _ = cenario
-    previa = _pedir(cliente, interpretacoes, EDITAR_HORARIO)
+    previa = _pedir_operacao(cliente, interpretacoes, EDITAR_HORARIO)
     cartao = _cartao(previa)
     assert (cartao["inicio"], cartao["fim"]) == (DIA.replace(hour=14).isoformat(), DIA.replace(hour=15).isoformat())
     # O próprio evento não conta como sobreposição.
@@ -269,7 +281,7 @@ def test_editar_horario_sobre_outro_evento_avisa(cenario):
             if opcoes.get("incluir_ocupados") else visualizar(entrada)
         )
     )
-    previa = _pedir(cliente, interpretacoes, EDITAR_HORARIO)
+    previa = _pedir_operacao(cliente, interpretacoes, EDITAR_HORARIO)
 
     assert [c["titulo"] for c in _cartao(previa)["sobreposicoes"]] == ["Aula"]
     assert "se sobrepõe" in _texto(previa)
@@ -279,7 +291,7 @@ def test_editar_horario_sobre_outro_evento_avisa(cenario):
 
 def test_editar_sem_corrigir_nao_muda_o_horario(cenario):
     cliente, interpretacoes, _, _, editor, _ = cenario
-    _pedir(cliente, interpretacoes, EDITAR)
+    _pedir_operacao(cliente, interpretacoes, EDITAR)
 
     _confirmar(cliente)
 
@@ -288,7 +300,7 @@ def test_editar_sem_corrigir_nao_muda_o_horario(cenario):
 
 def test_editar_para_o_horario_de_sono_volta_o_cartao(cenario):
     cliente, interpretacoes, _, _, editor, _ = cenario
-    _pedir(cliente, interpretacoes, EDITAR_HORARIO)
+    _pedir_operacao(cliente, interpretacoes, EDITAR_HORARIO)
 
     linhas = _confirmar(cliente, valores={"inicio": _local(3), "fim": _local(4)})
 
@@ -298,7 +310,7 @@ def test_editar_para_o_horario_de_sono_volta_o_cartao(cenario):
 
 def test_excluir_mostra_o_evento_sem_campos_de_horario(cenario):
     cliente, interpretacoes, _, _, _, excluidor = cenario
-    previa = _pedir(cliente, interpretacoes, EXCLUIR)
+    previa = _pedir_operacao(cliente, interpretacoes, EXCLUIR)
     cartao = _cartao(previa)
     assert cartao["acao"] == "excluir"
     assert cartao["evento"] == {k: REUNIAO[k] for k in ("titulo", "inicio", "fim")}
@@ -348,3 +360,112 @@ def test_supervisor_fora_do_chat_consulta_direto():
     resposta = supervisor.executar("Quais horários livres amanhã?")
     assert resposta["status"] == "sucesso"
     assert supervisor.consulta_pendente is None
+
+
+# --- Busca do evento (editar/excluir): "Vou procurar o evento X no dia Y às H" ---
+
+def test_editar_e_excluir_confirmam_o_evento_antes_de_procurar(cenario):
+    cliente, interpretacoes, consultas, _, editor, _ = cenario
+    busca = _pedir(cliente, interpretacoes, EDITAR)
+
+    cartao = _cartao(busca)
+    assert cartao == {"acao": "buscar", "operacao": "editar", "titulo": "Reunião",
+                      "data": AMANHA.isoformat(), "hora": "10:00", "aviso": None}
+    assert _texto(busca).startswith(
+        "Para editar, primeiro preciso encontrar o evento **Reunião** na sua agenda. "
+        f"Vou procurar no dia {AMANHA:%d/%m/%Y}, com início às 10:00."
+    )
+    assert "Ainda não procurei" in _texto(busca)
+    editor.executar_json.assert_not_called()
+
+    operacao = _confirmar(cliente)
+    assert _cartao(operacao)["acao"] == "editar"
+
+
+def test_busca_com_dia_e_hora_corrigidos(cenario):
+    """O evento estava em outro dia: a pessoa corrige no cartão e a busca acha."""
+    cliente, interpretacoes, _, _, _, excluidor = cenario
+    errado = {"acao": "excluir", "dados": {**EXCLUIR["dados"], "data_evento": (AMANHA + timedelta(days=1)).isoformat(),
+                                          "hora_evento": "15:00"}}
+    _pedir(cliente, interpretacoes, errado)
+
+    operacao = _confirmar(cliente, valores={"data": AMANHA.isoformat(), "hora": "10:00"})
+
+    assert _cartao(operacao)["evento"]["titulo"] == "Reunião"
+    _confirmar(cliente)
+    excluidor.executar_json.assert_called_once_with({"id": "evt-10"})
+
+
+def test_busca_sem_hora_procura_no_dia_todo(cenario):
+    cliente, interpretacoes, *_ = cenario
+    _pedir(cliente, interpretacoes, EXCLUIR)
+
+    operacao = _confirmar(cliente, valores={"data": AMANHA.isoformat(), "hora": ""})
+
+    assert _cartao(operacao)["acao"] == "excluir"
+
+
+def test_busca_que_nao_acha_explica_e_nao_altera(cenario):
+    cliente, interpretacoes, _, _, editor, excluidor = cenario
+    _pedir(cliente, interpretacoes, EXCLUIR)
+
+    linhas = _confirmar(cliente, valores={"data": AMANHA.isoformat(), "hora": "18:00"})
+
+    assert "Não encontrei 'Reunião'" in _texto(linhas)
+    excluidor.executar_json.assert_not_called()
+
+
+@pytest.mark.parametrize("valores, aviso", [
+    ({"data": "03/12/2026"}, "Escolha um dia válido."),
+    ({"data": AMANHA.isoformat(), "hora": "25:00"}, "Escolha uma hora válida ou deixe em branco."),
+])
+def test_busca_com_valor_invalido_volta_o_cartao(cenario, valores, aviso):
+    cliente, interpretacoes, *_ = cenario
+    _pedir(cliente, interpretacoes, EDITAR)
+
+    linhas = _confirmar(cliente, valores=valores)
+
+    assert _cartao(linhas)["aviso"] == aviso
+
+
+def test_cancelar_a_busca_encerra(cenario):
+    cliente, interpretacoes, *_ = cenario
+    _pedir(cliente, interpretacoes, EDITAR)
+
+    linhas = _confirmar(cliente, confirmado=False)
+
+    assert "Busca cancelada" in _texto(linhas)
+    assert {"tipo": "fim_conversa"} in linhas
+
+
+# --- Falhas: a mensagem diz que é preciso mandar um novo pedido completo ---
+
+def test_busca_que_nao_acha_pede_um_novo_pedido_completo(cenario):
+    """Ex.: "Não encontrei 'Finalização' nessa data. ... Confira o título e a data." + orientação."""
+    cliente, interpretacoes, *_ = cenario
+    _pedir(cliente, interpretacoes, EXCLUIR)
+
+    texto = _texto(_confirmar(cliente, valores={"data": AMANHA.isoformat(), "hora": "18:00"}))
+
+    assert texto.startswith("Não encontrei 'Reunião'")
+    assert "**Para tentar de novo, envie um novo pedido completo, em uma única mensagem.**" in texto
+    assert "Eu não continuo o pedido anterior" in texto
+    assert "o nome do evento, o dia e a hora" in texto and "Exclua a reunião de sexta às 10h" in texto
+
+
+@pytest.mark.parametrize(
+    "interpretacao, inclui",
+    [
+        ({"acao": "criar", "dados": {"titulo": "Estudo"}}, "o título, o dia e os horários de início e fim"),
+        ({"acao": "visualizar", "dados": {"inicio": "x"}}, "o que quer ver e o dia ou período"),
+        ({"acao": "esclarecer", "pergunta": "Qual evento? Envie um novo pedido completo."}, "Quais horários livres"),
+    ],
+)
+def test_falhas_do_supervisor_pedem_um_novo_pedido_completo(cenario, interpretacao, inclui):
+    cliente, interpretacoes, *_ = cenario
+
+    texto = _texto(_pedir(cliente, interpretacoes, interpretacao))
+
+    assert texto.count("novo pedido completo") == 1
+    assert "**Para tentar de novo, envie um novo pedido completo, em uma única mensagem.**" in texto
+    assert inclui in texto

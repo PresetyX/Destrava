@@ -362,10 +362,14 @@ class AgenteSupervisor:
         self.cronograma_pendente = None
         self.operacao_pendente = None
         self.consulta_pendente = None
+        # Edição/exclusão no chat: o evento a procurar (título, dia e hora),
+        # confirmado no cartão antes da busca.
+        self.busca_pendente = None
         # Sobreposições já mostradas no cartão do evento pendente (a pessoa decidiu vê-las).
         self.sobreposicoes_mostradas: list[dict] = []
-        # Chat web: a consulta também espera o cartão de confirmação (período
-        # editável). Fora dele (CLI, testes), consulta direto, como antes.
+        # Chat web: a consulta e a busca do evento a editar/excluir também esperam
+        # o cartão de confirmação (período, dia e hora editáveis). Fora dele
+        # (CLI, testes), consulta e procura direto, como antes.
         self.confirmar_visualizacao = False
 
     def interpretar_prazo(self, texto: str) -> date | None:
@@ -1053,9 +1057,61 @@ class AgenteSupervisor:
             return {"status": "esclarecimento", "acao": "esclarecer",
                     "mensagem": "Informe os dados do evento e as alterações desejadas."}
 
+        if self.confirmar_visualizacao:
+            # Chat web: antes de procurar, confirma qual evento (título, dia e hora).
+            self.busca_pendente = {"acao": acao, "dados": dict(dados), "alteracoes": alteracoes}
+            return self._pedir_busca(self.busca_pendente)
+        return self._propor_operacao(acao, dados, alteracoes)
+
+    @staticmethod
+    def _pedir_busca(busca: dict, aviso: str | None = None) -> dict:
+        """Cartão da busca: o evento que vai ser procurado, com dia e hora editáveis."""
+        dados = busca["dados"]
+        hora = dados.get("hora_evento")
+        mensagem = (f"Vou procurar o evento '{dados['titulo_evento']}' no dia {dados['data_evento']}"
+                    + (f" às {hora}" if hora else "") + ". Responda 'sim' ou 'não'.")
+        if aviso:
+            mensagem = f"{aviso} {mensagem}"
+        return {"status": "confirmacao", "acao": busca["acao"], "mensagem": mensagem,
+                "formulario": {"acao": "buscar", "operacao": busca["acao"], "titulo": dados["titulo_evento"],
+                               "data": dados["data_evento"], "hora": hora, "aviso": aviso}}
+
+    def confirmar_busca(self, confirmado: bool, valores: dict | None = None) -> dict:
+        """Procura o evento do cartão (com o dia e a hora corrigidos) e propõe a edição/exclusão.
+
+        ``valores``: {"data": "2026-12-03", "hora": "10:45" ou vazio (o dia todo)}.
+        """
+        busca = self.busca_pendente
+        if busca is None:
+            return {"status": "erro", "acao": "editar", "mensagem": "Não existe busca aguardando confirmação."}
+        if not confirmado:
+            self.busca_pendente = None
+            return {"status": "cancelado", "acao": busca["acao"],
+                    "mensagem": "Busca cancelada. Nenhuma alteração foi feita."}
+        dados = dict(busca["dados"])
+        if valores:
+            data_texto = str(valores.get("data") or "")
+            hora = str(valores.get("hora") or "")
+            try:
+                if date.fromisoformat(data_texto).isoformat() != data_texto:
+                    raise ValueError
+            except ValueError:
+                return self._pedir_busca(busca, aviso="Escolha um dia válido.")
+            if hora and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", hora):
+                return self._pedir_busca(busca, aviso="Escolha uma hora válida ou deixe em branco.")
+            dados["data_evento"] = data_texto
+            if hora:
+                dados["hora_evento"] = hora
+            else:
+                dados.pop("hora_evento", None)
+        self.busca_pendente = None
+        return self._propor_operacao(busca["acao"], dados, busca["alteracoes"])
+
+    def _propor_operacao(self, acao: str, dados: dict, alteracoes: dict | None) -> dict:
+        """Localiza o evento e deixa a edição/exclusão aguardando confirmação."""
         evento, erro = self._localizar_evento(dados, acao)
         if erro:
-            return erro
+            return {**erro, "pedido": acao}
         if not evento or not isinstance(evento.get("id"), str) or not evento["id"]:
             return {"status": "erro", "acao": acao,
                     "mensagem": "O evento localizado não tem um ID válido. Nenhuma alteração foi feita."}
@@ -1161,10 +1217,31 @@ class AgenteSupervisor:
                 "formulario": {**_cartao_da_operacao(operacao), "aviso": aviso}}
 
     def executar(self, pedido: str) -> dict:
+        """Responde um pedido em texto livre.
+
+        Em falha ("erro"/"esclarecimento") de um pedido entendido, a resposta
+        leva "pedido" (visualizar, criar, editar ou excluir): quem mostra a
+        mensagem pode orientar a mandar um novo pedido completo daquele tipo.
+        """
+        self._pedido_atual = None
+        resposta = self._executar(pedido)
+        if (resposta.get("status") in ("erro", "esclarecimento") and "pedido" not in resposta
+                and self._pedido_atual in ("visualizar", "criar", "editar", "excluir")):
+            resposta = {**resposta, "pedido": self._pedido_atual}
+        return resposta
+
+    def _executar(self, pedido: str) -> dict:
         """Interpreta cada pedido de forma independente, sem memória de esclarecimentos."""
         if not isinstance(pedido, str) or not pedido.strip():
             return {"status": "erro", "acao": "esclarecer", "mensagem": "Descreva o que deseja fazer."}
         pedido = pedido.strip()
+
+        if self.busca_pendente is not None:
+            confirmacao = classificar_confirmacao(pedido)
+            if confirmacao is None:
+                return {"status": "confirmacao", "acao": self.busca_pendente["acao"],
+                        "mensagem": "Responda 'sim' para procurar o evento ou 'não' para cancelar."}
+            return self.confirmar_busca(confirmacao)
 
         if self.consulta_pendente is not None:
             confirmacao = classificar_confirmacao(pedido)
@@ -1221,6 +1298,7 @@ class AgenteSupervisor:
             interpretacao = InterpretacaoSupervisor.model_validate(extrair_json(texto_llm))
         except (ErroLLM, ValueError, ValidationError, TypeError) as erro:
             return {"status": "erro", "acao": "interpretar", "mensagem": f"Não consegui interpretar o pedido: {erro}"}
+        self._pedido_atual = interpretacao.acao
 
         # Consulta de um dia citado no texto não precisa de horário: se a LLM
         # pediu mais dados, consulta o dia inteiro.
@@ -1265,7 +1343,7 @@ class AgenteSupervisor:
             dados = interpretacao.dados
             if not isinstance(dados, dict) or set(dados) != {"titulo", "inicio", "fim"}:
                 return {"status": "esclarecimento", "acao": "esclarecer",
-                        "mensagem": "Informe título, data, início e término em um novo pedido completo."}
+                        "mensagem": "Faltou o título, o dia, o início ou o término do evento. Envie um novo pedido completo."}
             try:
                 datetime.fromisoformat(dados["inicio"])
                 datetime.fromisoformat(dados["fim"])
@@ -1274,7 +1352,7 @@ class AgenteSupervisor:
                 detalhe = erro.errors()[0].get("msg", "Dados inválidos.")
                 return {"status": "esclarecimento", "acao": "esclarecer", "mensagem": detalhe.removeprefix("Value error, ")}
             except (ValueError, TypeError, KeyError):
-                return {"status": "esclarecimento", "acao": "esclarecer", "mensagem": "Dados inválidos. Envie um novo pedido com título, data e horários."}
+                return {"status": "esclarecimento", "acao": "esclarecer", "mensagem": "Não entendi o título, o dia ou os horários do evento. Envie um novo pedido completo."}
 
             inicio = datetime.fromisoformat(evento["inicio"])
             fim = datetime.fromisoformat(evento["fim"])

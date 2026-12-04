@@ -755,7 +755,8 @@ def test_c_data_inexistente_da_llm():
     sup, _ = _supervisor(simular_llm("criar", dados))
     r = sup.executar("Crie uma reunião em 31/02/2027 das 14h às 15h")
     assert r["status"] == "esclarecimento"
-    assert "Dados inválidos" in r["mensagem"]
+    assert "Não entendi o título, o dia ou os horários" in r["mensagem"]
+    assert r["pedido"] == "criar"
 
 
 def test_d_criar_no_passado():

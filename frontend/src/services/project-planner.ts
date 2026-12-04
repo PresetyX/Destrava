@@ -223,7 +223,7 @@ export async function* planWithDeadline(
 ): AsyncGenerator<InferenceChunk> {
   const pending = awaitingDeadline;
   if (!pending || pending.id !== requestId) {
-    yield { type: "token", value: "Esse prazo era de um pedido anterior. Descreva o projeto de novo para eu planejar." };
+    yield { type: "token", value: `Esse prazo era de um pedido anterior, que já foi encerrado.\n\n${NEW_PROJECT_REQUEST}` };
     return;
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(deadline) || deadline < todayIso()) {
@@ -260,8 +260,9 @@ async function* planProject(
     planned = await projectService.planProject(description, deadline, modelId, signal);
   } catch (error) {
     if (error instanceof ApiError && error.kind === NOT_UNDERSTOOD) {
-      // The next message adds details; the confirmed deadline is kept.
-      awaitingDetails = { description, deadline };
+      // The next message is a new, complete request (its own deadline too): it goes to the
+      // planner again, but nothing of this one is kept.
+      awaitingDetails = { description: "", deadline: null };
       yield { type: "token", value: error.message };
       return;
     }
@@ -291,6 +292,16 @@ function* offerPlan(plan: ProjectPlan, description: string): Generator<Inference
   yield { type: "confirmation_request", labels: PLAN_LABELS };
 }
 
+/**
+ * After a planning failure: nothing of the previous request is kept, the user sends it all again.
+ * Exported so the chat can use the same words for other failures.
+ */
+export const NEW_PROJECT_REQUEST =
+  "**Para tentar de novo, envie um novo pedido completo, em uma única mensagem**, descrevendo o projeto " +
+  "inteiro: o que o software faz, onde ele roda, as funcionalidades, as tecnologias (se tiver) e o prazo. " +
+  'Por exemplo: _"Quero criar um app de receitas para celular em React Native, com backend em Node.js e ' +
+  'banco PostgreSQL: cadastro e login, busca por ingrediente e favoritos. Prazo de 3 semanas."_';
+
 /** Buttons of the two questions: the plan, then the calendar preview. */
 const PLAN_LABELS = { yes: "Confirmar plano", no: "Cancelar plano" };
 const SCHEDULE_LABELS = { yes: "Agendar", no: "Cancelar" };
@@ -313,7 +324,7 @@ async function* previewSchedule(
 
   if (preview.status !== "confirmacao" || slots.length === 0) {
     // Impossible deadline (or nothing to place): this plan ends here.
-    yield { type: "token", value: `${heading}${preview.mensagem}` };
+    yield { type: "token", value: `${heading}${preview.mensagem}\n\n${NEW_PROJECT_REQUEST}` };
     yield { type: "conversation_end" };
     return;
   }
@@ -341,7 +352,8 @@ async function* confirmSchedule(confirmed: boolean, signal?: AbortSignal): Async
   if (confirmed) yield { type: "status", value: "Criando os eventos no Google Agenda…" };
   const result = await scheduleService.confirm(confirmed, signal);
   awaitingConfirm = false;
-  yield { type: "token", value: result.mensagem };
+  // Failed to create: the plan is settled anyway, so the user starts a new request.
+  yield { type: "token", value: result.status === "erro" ? `${result.mensagem}\n\n${NEW_PROJECT_REQUEST}` : result.mensagem };
   for (const dto of result.dados?.eventos_criados ?? []) {
     const snapshot = toCalendarEvent(dto);
     yield { type: "calendar_action", action: { type: "created", eventId: snapshot.id, snapshot } };

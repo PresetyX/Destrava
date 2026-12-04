@@ -58,10 +58,12 @@ ESQUEMA_PLANO = Plano.model_json_schema()
 ESQUEMA_RESPOSTA = TypeAdapter(Plano | NaoEntendi).json_schema()
 
 
+# Não continua o pedido anterior: a pessoa manda o projeto inteiro de novo.
 MENSAGEM_NAO_ENTENDI = (
-    "Não entendi. Pode me contar o que o software faz, onde ele roda "
-    "(web, celular, terminal…), quais funcionalidades você quer e, "
-    "se tiver, as tecnologias?"
+    "Não entendi o projeto. Para tentar de novo, envie um novo pedido completo, "
+    "em uma única mensagem, descrevendo o projeto inteiro: o que o software faz, "
+    "onde ele roda (web, celular, terminal…), quais funcionalidades você quer, "
+    "as tecnologias (se tiver) e o prazo."
 )
 
 

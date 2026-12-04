@@ -178,7 +178,19 @@ export type ConfirmationForm =
       alteracoes?: { titulo?: string; descricao?: string; local?: string };
       aviso?: string | null;
     }
-  | { acao: "excluir"; evento: { titulo: string; inicio: string; fim: string }; aviso?: string | null };
+  | { acao: "excluir"; evento: { titulo: string; inicio: string; fim: string }; aviso?: string | null }
+  /**
+   * Before editing or deleting: which event to look for ("Vou procurar o evento X no dia Y às H").
+   * `data`: YYYY-MM-DD; `hora`: HH:MM or null (the whole day).
+   */
+  | {
+      acao: "buscar";
+      operacao: "editar" | "excluir";
+      titulo: string;
+      data: string;
+      hora?: string | null;
+      aviso?: string | null;
+    };
 
 /** Text of the yes and no buttons of a question. */
 export interface ConfirmationLabels {
@@ -186,11 +198,11 @@ export interface ConfirmationLabels {
   no: string;
 }
 
-/** Date and time chosen on the card, without time zone ("2026-12-03T14:00"). */
-export interface ConfirmationValues {
-  inicio: string;
-  fim: string;
-}
+/**
+ * Values chosen on the card, without time zone: a period ("2026-12-03T14:00" to "...T15:00") or,
+ * on the search card, a day and an optional time ("" = the whole day).
+ */
+export type ConfirmationValues = { inicio: string; fim: string } | { data: string; hora: string };
 
 /** Deadline form for a project: the planner only runs with the date confirmed here. */
 export interface DeadlineRequest {

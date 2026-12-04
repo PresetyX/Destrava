@@ -129,7 +129,7 @@ def test_pedido_nao_entendido(monkeypatch):
         executar(monkeypatch, {"nao_entendi": True})
 
     assert str(erro.value) == modulo.MENSAGEM_NAO_ENTENDI
-    assert str(erro.value).startswith("Não entendi. Pode me contar")
+    assert "envie um novo pedido completo" in str(erro.value)
 
 
 @pytest.mark.parametrize(

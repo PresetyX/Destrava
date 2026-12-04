@@ -39,7 +39,7 @@ const FEATURES: Feature[] = [
     icon: PencilLine,
     title: "Editar e excluir eventos",
     description:
-      "Mude o horário ou o nome de um evento, ou apague um, também pelo chat. Na edição, você confere o novo dia e horário no cartão; na exclusão, confere o evento antes de apagar.",
+      "Mude o horário ou o nome de um evento, ou apague um, também pelo chat. Primeiro você confirma no cartão qual evento eu vou procurar (dia e hora); depois, na edição, você confere o novo dia e horário no cartão; na exclusão, confere o evento antes de apagar.",
     example: "Mude a reunião de sexta para das 16h às 17h",
   },
   {

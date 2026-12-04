@@ -9,6 +9,7 @@ import {
   CalendarSearch,
   CalendarX2,
   Info,
+  Search,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
@@ -56,19 +57,43 @@ const TITLES = {
   criar: { title: "Novo evento", confirm: "Agendar", icon: CalendarPlus },
   editar: { title: "Editar evento", confirm: "Salvar edição", icon: CalendarClock },
   excluir: { title: "Excluir evento", confirm: "Excluir evento", icon: Trash2 },
+  buscar: { title: "Procurar evento", confirm: "Procurar", icon: Search },
 } as const;
 
-const QUERY_LABELS = { livres: "Horários livres", eventos: "Eventos marcados", conflitos: "Conflitos" } as const;
+type PeriodCard = Exclude<Card, { acao: "buscar" }>;
+type SearchCardData = Extract<Card, { acao: "buscar" }>;
+
+/** What the query will check (not a result yet): the card must not read as "the day is free". */
+const QUERY_TITLES = {
+  livres: "Consultar horários livres",
+  eventos: "Consultar compromissos",
+  conflitos: "Consultar conflitos",
+} as const;
+const QUERY_GOALS = {
+  livres: "quais horários estão livres",
+  eventos: "quais compromissos estão marcados",
+  conflitos: "se há eventos em conflito",
+} as const;
+
+/** "no dia 03/12/2026, entre 00:00 e 23:59": the period of a query, never "o dia todo". */
+function queryPeriod(inicio: string, fim: string): string {
+  const [d1, t1] = split(inicio);
+  let [d2, t2] = split(fim);
+  if (t2 === "00:00" && d2 > d1) [d2, t2] = [addDays(d2, -1), "23:59"];
+  return d1 === d2
+    ? `no dia ${brDate(d1)}, entre ${t1} e ${t2}`
+    : `entre ${brDate(d1)} às ${t1} e ${brDate(d2)} às ${t2}`;
+}
 const CHANGE_LABELS = { titulo: "Novo título", descricao: "Descrição", local: "Local" } as const;
 
 /** The new start and end, when the card edits them (an edit of only title or place has none). */
-function timeOf(card: Card): { inicio: string; fim: string } | null {
+function timeOf(card: PeriodCard): { inicio: string; fim: string } | null {
   if (card.acao === "excluir" || !card.inicio || !card.fim) return null;
   return { inicio: card.inicio, fim: card.fim };
 }
 
 /** Initial field values. A query that ends at midnight shows the day before, until 23:59. */
-function initialFields(card: Card) {
+function initialFields(card: PeriodCard) {
   if (card.acao === "excluir" || !card.inicio || !card.fim) return null;
   const [startDate, startTime] = split(card.inicio);
   let [endDate, endTime] = split(card.fim);
@@ -91,22 +116,145 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/**
- * Confirmation card of the Supervisor, shown instead of Sim and Não before it views, creates,
- * edits or deletes. It shows what was understood ("Detectamos ..., confira") in editable date and
- * time fields; deleting shows only the event. While it waits, the chat is blocked: the user clicks
- * Confirmar (with the values, when changed) or Cancelar.
- */
-export function ConfirmationCard({
-  card,
-  active,
-  onAnswer,
-}: {
-  card: Card;
+/** Record left on a card once answered: "Confirmado: ..." or "Cancelado". */
+function AnsweredCard({ confirmed, summary }: { confirmed: boolean; summary: string }) {
+  return (
+    <p
+      className={`mt-4 flex w-fit items-center gap-2 rounded-xl border px-3.5 py-2 text-sm ${
+        confirmed
+          ? "border-emerald-400/25 bg-emerald-500/10 text-emerald-100"
+          : "border-white/10 bg-white/5 text-slate-400"
+      }`}
+    >
+      {confirmed ? (
+        <CalendarCheck2 className="size-4 shrink-0" aria-hidden="true" />
+      ) : (
+        <CalendarX2 className="size-4 shrink-0" aria-hidden="true" />
+      )}
+      {confirmed ? `Confirmado: ${summary}` : "Cancelado"}
+    </p>
+  );
+}
+
+function InactiveCard() {
+  return (
+    <p className="mt-4 flex w-fit items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-sm text-slate-400">
+      <CalendarDays className="size-4 shrink-0" aria-hidden="true" />
+      Não confirmado
+    </p>
+  );
+}
+
+type CardProps<C> = {
+  card: C & { answer?: Card["answer"] };
   /** False when a reply streams or this is not the latest message. */
   active: boolean;
   onAnswer: (confirmed: boolean, values?: ConfirmationValues) => void;
-}) {
+};
+
+/**
+ * Confirmation card of the Supervisor, shown before it views, creates, edits or deletes.
+ * Editing and deleting start with the search card (which event, on which day and time); then the
+ * card of the operation itself.
+ */
+export function ConfirmationCard(props: CardProps<Card>) {
+  const { card } = props;
+  return card.acao === "buscar" ? (
+    <SearchCard {...props} card={card} />
+  ) : (
+    <PeriodConfirmationCard {...props} card={card} />
+  );
+}
+
+/**
+ * "Vou procurar o evento X no dia Y às H": the day and time of the event to edit or delete,
+ * editable. An empty time searches the whole day.
+ */
+function SearchCard({ card, active, onAnswer }: CardProps<SearchCardData>) {
+  const [day, setDay] = useState(card.data);
+  const [hour, setHour] = useState(card.hora ?? "");
+  const hintId = useId();
+
+  if (card.answer) {
+    const values = card.answer.values as { data: string; hora: string } | undefined;
+    const [d, h] = values ? [values.data, values.hora] : [card.data, card.hora ?? ""];
+    return (
+      <AnsweredCard
+        confirmed={card.answer.confirmed}
+        summary={`procurar ${card.titulo} em ${brDate(d)}${h ? `, com início às ${h}` : ", em qualquer horário"}`}
+      />
+    );
+  }
+  if (!active) return <InactiveCard />;
+
+  const changed = day !== card.data || hour !== (card.hora ?? "");
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!day) return;
+    onAnswer(true, changed ? { data: day, hora: hour } : undefined);
+  }
+
+  return (
+    <motion.form
+      onSubmit={submit}
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ type: "spring", stiffness: 320, damping: 28 }}
+      aria-label="Procurar evento"
+      aria-describedby={hintId}
+      className="mt-4 w-full max-w-md rounded-2xl border border-purple-500/25 bg-ink-900/80 p-4"
+    >
+      <p className="flex items-center gap-2 text-sm font-medium text-white">
+        <Search className="size-4 text-violet-300" aria-hidden="true" />
+        Procurar evento para {card.operacao === "editar" ? "editar" : "excluir"}
+      </p>
+      <p className="mt-2 text-sm font-medium text-white">{card.titulo}</p>
+      <p id={hintId} className={`mt-3 flex items-start gap-1.5 text-xs ${card.aviso ? "text-amber-200" : "text-violet-200"}`}>
+        <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        <span>
+          {card.aviso ?? (
+            <>
+              Vou procurar esse evento no dia <strong className="text-white">{brDate(card.data)}</strong>
+              {card.hora ? (
+                <>
+                  , com início às <strong className="text-white">{card.hora}</strong>
+                </>
+              ) : (
+                ", em qualquer horário"
+              )}
+              . Ainda não procurei: ajuste se precisar e clique em <strong className="text-white">Procurar</strong>.
+            </>
+          )}
+        </span>
+      </p>
+      <div className="mt-3 flex gap-2">
+        <Field label="Dia">
+          <input type="date" required value={day} onChange={(e) => setDay(e.target.value)} className={inputClass} />
+        </Field>
+        <Field label="Hora de início (opcional)">
+          <input type="time" value={hour} onChange={(e) => setHour(e.target.value)} className={inputClass} />
+        </Field>
+      </div>
+      <p className="mt-1.5 text-xs text-slate-500">Sem hora, procuro em qualquer horário do dia.</p>
+      {!day && <p className="mt-1.5 text-xs text-rose-300">Escolha o dia do evento.</p>}
+      <div className="mt-3 flex gap-2">
+        <Button variant="secondary" onClick={() => onAnswer(false)} className="flex-1">
+          Cancelar
+        </Button>
+        <Button type="submit" disabled={!day} className="flex-1">
+          Procurar
+        </Button>
+      </div>
+    </motion.form>
+  );
+}
+
+/**
+ * Card of the operation, shown instead of Sim and Não before it views, creates, edits or deletes. It shows what was understood ("Detectamos ..., confira") in editable date and
+ * time fields; deleting shows only the event. While it waits, the chat is blocked: the user clicks
+ * Confirmar (with the values, when changed) or Cancelar.
+ */
+function PeriodConfirmationCard({ card, active, onAnswer }: CardProps<PeriodCard>) {
   const initial = initialFields(card);
   const [fields, setFields] = useState(initial);
   const hintId = useId();
@@ -115,33 +263,16 @@ export function ConfirmationCard({
 
   if (card.answer) {
     const { confirmed, values } = card.answer;
-    const shown = values ?? timeOf(card) ?? (card.acao === "excluir" || card.acao === "editar" ? card.evento : null)!;
-    return (
-      <p
-        className={`mt-4 flex w-fit items-center gap-2 rounded-xl border px-3.5 py-2 text-sm ${
-          confirmed
-            ? "border-emerald-400/25 bg-emerald-500/10 text-emerald-100"
-            : "border-white/10 bg-white/5 text-slate-400"
-        }`}
-      >
-        {confirmed ? (
-          <CalendarCheck2 className="size-4 shrink-0" aria-hidden="true" />
-        ) : (
-          <CalendarX2 className="size-4 shrink-0" aria-hidden="true" />
-        )}
-        {confirmed ? `Confirmado: ${when(shown.inicio, shown.fim)}` : "Cancelado"}
-      </p>
-    );
+    const period = values && "inicio" in values ? values : null;
+    const shown = period ?? timeOf(card) ?? (card.acao === "excluir" || card.acao === "editar" ? card.evento : null)!;
+    const summary =
+      card.acao === "visualizar"
+        ? `consultar ${queryPeriod(shown.inicio, shown.fim)}`
+        : when(shown.inicio, shown.fim);
+    return <AnsweredCard confirmed={confirmed} summary={summary} />;
   }
 
-  if (!active) {
-    return (
-      <p className="mt-4 flex w-fit items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-sm text-slate-400">
-        <CalendarDays className="size-4 shrink-0" aria-hidden="true" />
-        Não confirmado
-      </p>
-    );
-  }
+  if (!active) return <InactiveCard />;
 
   const start = fields ? `${fields.startDate}T${fields.startTime}` : "";
   // The single-day cards (create, edit) end on the start date; the query has its own end date.
@@ -195,12 +326,17 @@ export function ConfirmationCard({
     >
       <p className="flex items-center gap-2 text-sm font-medium text-white">
         <Icon className={`size-4 ${card.acao === "excluir" ? "text-rose-300" : "text-violet-300"}`} aria-hidden="true" />
-        {meta.title}
+        {card.acao === "visualizar" ? QUERY_TITLES[card.tipo] : meta.title}
       </p>
 
       {/* What the card is about: the query type, the new event's title, the event being changed. */}
       <div className="mt-2 space-y-1 text-sm text-slate-300">
-        {card.acao === "visualizar" && <p>{QUERY_LABELS[card.tipo]}</p>}
+        {card.acao === "visualizar" && (
+          <p>
+            Vou verificar <span className="font-medium text-white">{QUERY_GOALS[card.tipo]}</span> na sua agenda
+            no período abaixo.
+          </p>
+        )}
         {card.acao === "criar" && <p className="font-medium text-white">{card.titulo}</p>}
         {(card.acao === "editar" || card.acao === "excluir") && (
           <p>
@@ -228,6 +364,12 @@ export function ConfirmationCard({
             <>Esse evento será removido do seu Google Agenda.</>
           ) : !detected ? (
             <>O dia e o horário do evento continuam os mesmos.</>
+          ) : card.acao === "visualizar" ? (
+            <>
+              Período da busca: <strong className="text-white">{queryPeriod(card.inicio, card.fim)}</strong>. Ainda
+              não consultei: o resultado aparece depois que você clicar em{" "}
+              <strong className="text-white">Consultar</strong>.
+            </>
           ) : (
             <>
               Detectamos <strong className="text-white">{detected}</strong>, confira.
@@ -239,7 +381,7 @@ export function ConfirmationCard({
       {fields && card.acao === "visualizar" && (
         <div className="mt-3 space-y-2">
           <div className="flex gap-2">
-            <Field label="De (dia)">
+            <Field label="Buscar de (dia)">
               <input type="date" required value={fields.startDate} onChange={set("startDate")} className={inputClass} />
             </Field>
             <Field label="Hora">

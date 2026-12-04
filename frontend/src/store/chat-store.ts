@@ -156,14 +156,20 @@ export const useChatStore = create<ChatState>()(
             }));
             return true;
           }
-          patchMessage(reply.id, (message) => ({
-            status: "error",
-            content:
+          patchMessage(reply.id, (message) => {
+            const reason =
               message.content ||
               (error instanceof ApiError
                 ? error.message
-                : "Não consegui gerar uma resposta agora. Verifique sua conexão e tente novamente."),
-          }));
+                : "Não consegui gerar uma resposta agora. Verifique sua conexão.");
+            // Nothing of the failed request is kept: say so, unless the message already does.
+            const content = /novo pedido completo/i.test(reason)
+              ? reason
+              : `${reason}\n\n**Para tentar de novo, envie um novo pedido completo, em uma única mensagem.**`;
+            return { status: "error", content };
+          });
+          // The next message starts over (backend and planner reset), as the text above says.
+          set({ conversationEnded: true });
           return false;
         } finally {
           if (activeRequest === controller) activeRequest = null;
@@ -210,23 +216,20 @@ export const useChatStore = create<ChatState>()(
               ? { confirmationForm: { ...message.confirmationForm, answer: { confirmed, values } } }
               : {}),
           }));
+          const cardYes = card?.acao === "criar" ? "Agendar" : card?.acao === "buscar" ? "Procurar" : card?.acao === "visualizar" ? "Consultar" : "Confirmar";
           const labels = card
-            ? card.acao === "criar"
-              ? { yes: "Agendar", no: "Cancelar" }
-              : { yes: "Confirmar", no: "Cancelar" }
+            ? { yes: cardYes, no: "Cancelar" }
             : (question.confirmationLabels ?? { yes: "Sim", no: "Não" });
           const label = confirmed ? labels.yes : labels.no;
           const delivered = await exchange(label, (_history, _modelId, signal) =>
             inferenceService.confirm(confirmed, signal, values),
           );
-          // The request failed: bring the buttons back so the student can try again.
+          // The request failed and the conversation ended: the card shows "Não confirmado" (not
+          // pending, so typing is free for the new complete request).
           if (!delivered) {
-            patchMessage(messageId, (message) => ({
-              confirmation: "pending",
-              ...(message.confirmationForm
-                ? { confirmationForm: { ...message.confirmationForm, answer: undefined } }
-                : {}),
-            }));
+            patchMessage(messageId, (message) =>
+              message.confirmationForm ? { confirmationForm: { ...message.confirmationForm, answer: undefined } } : {},
+            );
           }
         },
 
