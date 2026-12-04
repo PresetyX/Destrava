@@ -4,6 +4,7 @@
  *   GET  /perfil?email=      -> sleep hours and calibration of the account (null when missing).
  *   PUT  /perfil/sono        -> saves the hours to sleep and wake up.
  *   PUT  /perfil/hora-livre  -> saves the shortest calendar gap that counts as free time.
+ *   POST /perfil/tutorial   -> claims the automatic tutorial once per account.
  *   POST /perfil/restaurar   -> back to the defaults (sleep 22h-6h, free time 30 min, 60 min per story point).
  *   POST /perfil/interpretar -> reads "11 da noite", "7h30" or "1h30" from a free-text answer.
  *   GET  /calibracao         -> sample tasks with known story points.
@@ -58,6 +59,13 @@ const json = (body: unknown): RequestInit => ({ body: JSON.stringify(body) });
 export const profileService = {
   get(email: string, signal?: AbortSignal): Promise<ProfileDto> {
     return request<ProfileDto>(`/perfil?email=${encodeURIComponent(email)}`, { signal });
+  },
+
+  registerTutorial(email: string, alreadyShown: boolean): Promise<{ exibir: boolean }> {
+    return request("/perfil/tutorial", {
+      method: "POST",
+      ...json({ email, ja_exibido: alreadyShown }),
+    });
   },
 
   saveSleep(email: string, sleep: SleepDto, signal?: AbortSignal): Promise<ProfileDto> {

@@ -18,6 +18,7 @@ Rotas:
     GET  /perfil                      perfil da conta (onboarding pendente?)
     PUT  /perfil/sono                 salva os horários de dormir e acordar
     PUT  /perfil/hora-livre           salva o tempo mínimo de uma "hora livre"
+    POST /perfil/tutorial             decide e registra a primeira exibição do tutorial
     POST /perfil/restaurar            volta sono, hora livre e story points ao padrão
     POST /perfil/interpretar          lê "11 da noite", "7h30", "1h30"...
 """
@@ -26,6 +27,7 @@ import json
 import statistics
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import Any, Literal
 
@@ -79,11 +81,15 @@ def _ler_perfis() -> dict[str, dict[str, Any]]:
 
 def _gravar_perfis(perfis: dict[str, dict[str, Any]]) -> None:
     CAMINHO_PERFIS.parent.mkdir(parents=True, exist_ok=True)
-    CAMINHO_PERFIS.write_text(json.dumps(perfis, ensure_ascii=False, indent=2), encoding="utf-8")
+    with TemporaryDirectory(dir=CAMINHO_PERFIS.parent) as pasta:
+        temporario = Path(pasta) / CAMINHO_PERFIS.name
+        temporario.write_text(json.dumps(perfis, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporario.replace(CAMINHO_PERFIS)
 
 
 def obter_perfil(email: str) -> dict[str, Any]:
-    return _ler_perfis().get(email.lower(), {})
+    with _LOCK:
+        return _ler_perfis().get(email.lower(), {})
 
 
 def _atualizar_perfil(email: str, **campos: Any) -> dict[str, Any]:
@@ -238,6 +244,11 @@ class HoraLivreRequest(BaseModel):
     min_free_slot_minutes: StrictInt
 
 
+class TutorialRequest(BaseModel):
+    email: str
+    ja_exibido: bool = False
+
+
 class RestaurarRequest(BaseModel):
     email: str | None = None
 
@@ -267,6 +278,24 @@ def _horario(texto: str, tipo: Literal["dormir", "acordar"]) -> time:
 @router.get("/perfil")
 def ler_perfil(email: str | None = None) -> dict[str, Any]:
     return _resumo(_conta(email))
+
+
+@router.post("/perfil/tutorial")
+def registrar_tutorial(corpo: TutorialRequest) -> dict[str, bool]:
+    """Reserva o tutorial para uma única visita ou importa uma exibição anterior."""
+    conta = _conta(None)
+    if corpo.email.strip().lower() != conta:
+        raise HTTPException(status_code=403, detail="A conta do tutorial deve ser a conta Google ativa.")
+
+    with _LOCK:
+        perfis = _ler_perfis()
+        perfil = perfis.setdefault(conta, {})
+        if perfil.get("tutorial_exibido") is True:
+            return {"exibir": False}
+        perfil["tutorial_exibido"] = True
+        _gravar_perfis(perfis)
+
+    return {"exibir": not corpo.ja_exibido}
 
 
 @router.put("/perfil/sono")

@@ -1,5 +1,8 @@
-import { driver, type Driver, type DriveStep } from "driver.js";
+import { driver, type Driver, type DriveStep, type PopoverDOM } from "driver.js";
 import { useCallback, useEffect, useRef } from "react";
+import type { User } from "@/lib/types";
+import { profileService } from "@/services/profile-service";
+import { createAgendaTutorialStep } from "./agenda-tutorial";
 
 const seenWithoutStorage = new Set<string>();
 
@@ -16,9 +19,14 @@ function rememberTutorial(key: string) {
   try {
     localStorage.setItem(key, "1");
   } catch {
-    // Keep automatic playback to once in this tab if storage is unavailable.
+    // Keep a manual opening from racing the automatic opening in this tab.
     seenWithoutStorage.add(key);
   }
+}
+
+function configureTutorialPopover({ closeButton, wrapper }: PopoverDOM) {
+  closeButton.textContent = "Pular tutorial";
+  wrapper.setAttribute("aria-modal", "true");
 }
 
 function getSteps(chat: Element): DriveStep[] {
@@ -59,22 +67,6 @@ function getSteps(chat: Element): DriveStep[] {
       },
     },
     {
-      element: '[data-tutorial="agenda"]',
-      popover: {
-        title: "Agenda",
-        description: `
-          <p>Abra a <strong>Agenda</strong> para ver seus agendamentos por dia. Use <strong>Novo agendamento</strong> para criar um compromisso.</p>
-          <ul class="chat-tutorial-instructions">
-            <li>Selecione um agendamento para ver a data, o início, o término, a duração e a descrição. Nas etapas de um plano, a descrição pode trazer objetivo, entregáveis e dependências.</li>
-            <li>Abra os <strong>três pontos (⋯)</strong> no canto superior direito dos detalhes e escolha <strong>Editar agendamento</strong> ou <strong>Excluir agendamento</strong>.</li>
-            <li>Ao terminar uma etapa do plano, clique em <strong>Marcar como concluída</strong>, informe o tempo gasto e confirme em <strong>Sim, concluí</strong>.</li>
-          </ul>
-        `,
-        side: "bottom",
-        align: "end",
-      },
-    },
-    {
       element: '[data-tutorial="settings"]',
       popover: {
         title: "Configurações",
@@ -83,17 +75,19 @@ function getSteps(chat: Element): DriveStep[] {
         align: "end",
       },
     },
+    createAgendaTutorialStep(configureTutorialPopover),
   ];
 }
 
-export function useChatTutorial(userId: string | undefined) {
+export function useChatTutorial(user: Pick<User, "id" | "email"> | null) {
   const driverRef = useRef<Driver | null>(null);
-  const storageKey = userId ? `destrava:chat-tutorial:${userId}` : null;
+  const email = user?.email;
+  const storageKey = user ? `destrava:chat-tutorial:${user.id}` : null;
 
-  const showTutorial = useCallback(() => {
-    if (!storageKey || driverRef.current?.isActive()) return;
+  const openTutorial = useCallback(() => {
+    if (!storageKey || driverRef.current?.isActive()) return false;
     const chat = document.querySelector('[data-tutorial="chat"]');
-    if (!chat) return;
+    if (!chat) return false;
 
     const previouslyFocused = document.activeElement;
     function handleEscape(event: KeyboardEvent) {
@@ -120,10 +114,7 @@ export function useChatTutorial(userId: string | undefined) {
       nextBtnText: "Próximo",
       doneBtnText: "Concluir",
       closeBtnLabel: "Pular tutorial",
-      onPopoverRender: ({ closeButton, wrapper }) => {
-        closeButton.textContent = "Pular tutorial";
-        wrapper.setAttribute("aria-modal", "true");
-      },
+      onPopoverRender: configureTutorialPopover,
       onDestroyed: () => {
         window.removeEventListener("keydown", handleEscape, true);
         driverRef.current = null;
@@ -136,17 +127,35 @@ export function useChatTutorial(userId: string | undefined) {
     window.addEventListener("keydown", handleEscape, true);
     tour.drive();
     rememberTutorial(storageKey);
+    return true;
   }, [storageKey]);
 
   useEffect(() => {
-    if (!storageKey) return;
-    const frame = hasSeenTutorial(storageKey) ? null : requestAnimationFrame(showTutorial);
+    if (!email || !storageKey) return;
+    let cancelled = false;
+    const frame = requestAnimationFrame(() => {
+      // Import the browser's existing record before deciding on automatic playback.
+      void profileService.registerTutorial(email, hasSeenTutorial(storageKey))
+        .then(({ exibir }) => {
+          if (!cancelled && exibir && !hasSeenTutorial(storageKey)) openTutorial();
+        })
+        .catch(() => {
+          // Automatic playback requires a decision from the account's profile.
+        });
+    });
 
     return () => {
-      if (frame !== null) cancelAnimationFrame(frame);
+      cancelled = true;
+      cancelAnimationFrame(frame);
       driverRef.current?.destroy();
     };
-  }, [showTutorial, storageKey]);
+  }, [email, openTutorial, storageKey]);
 
-  return showTutorial;
+  return useCallback(() => {
+    if (email && openTutorial()) {
+      void profileService.registerTutorial(email, true).catch(() => {
+        // The browser record can be imported on the next visit.
+      });
+    }
+  }, [email, openTutorial]);
 }

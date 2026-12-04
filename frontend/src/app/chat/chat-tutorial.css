@@ -21,14 +21,46 @@
   color: var(--color-slate-300);
 }
 
-.chat-tutorial-instructions {
-  margin-block-start: 0.75rem;
-  padding-inline-start: 1rem;
-  list-style: disc;
+.driver-popover.chat-tutorial-agenda {
+  width: min(28rem, calc(100vw - 1.5rem));
 }
 
-.chat-tutorial-instructions > li + li {
-  margin-block-start: 0.5rem;
+.chat-tutorial-agenda .driver-popover-description {
+  overscroll-behavior: contain;
+}
+
+.chat-tutorial-agenda-caption {
+  margin-bottom: 0.5rem;
+}
+
+.chat-tutorial-agenda-counter {
+  color: var(--color-violet-200);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.chat-tutorial-agenda-screen {
+  margin-top: 0.625rem;
+  position: relative;
+  overflow: hidden;
+  border-radius: 0.625rem;
+  background: var(--color-ink-950);
+  box-shadow: 0 0 0 1px var(--color-violet-800);
+}
+
+.chat-tutorial-agenda-screen img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.chat-tutorial-agenda-highlight {
+  position: absolute;
+  border: 2px solid var(--color-amber-300);
+  background-color: color-mix(in srgb, var(--color-amber-300) 12%, transparent);
+  border-radius: 0.5rem;
+  box-shadow: 0 0 0 2px rgb(33 34 44 / 0.85);
+  pointer-events: none;
 }
 
 .chat-tutorial .driver-popover-description strong {
