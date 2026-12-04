@@ -135,6 +135,8 @@ export interface ChatMessage {
    * `answer` records the click once `confirmation` is "answered".
    */
   confirmationForm?: ConfirmationForm & { answer?: { confirmed: boolean; values?: ConfirmationValues } };
+  /** Fixed-times card; "pending" blocks the chat until it is saved or skipped. */
+  fixedBlocks?: FixedBlocksRequest & { status: "pending" | "saved" | "skipped"; saved?: FixedBlock[] };
   /** Deadline form shown before planning a project (date field with a calendar). */
   deadlineRequest?: DeadlineRequest & {
     /** "pending" blocks the chat until the date is sent or the planning is cancelled. */
@@ -154,6 +156,25 @@ export interface OverlappingEvent {
   titulo: string;
   inicio: string;
   fim: string;
+  /** A fixed time of the profile (class, work...), which is not on Google Calendar. */
+  fixo?: boolean;
+}
+
+/**
+ * Fixed busy time besides sleep (class, work, gym), kept in the profile and not on Google Calendar.
+ * `dias`: 0 = Monday ... 6 = Sunday. An end before the start crosses midnight (22:00 to 06:00).
+ */
+export interface FixedBlock {
+  nome?: string;
+  dias: number[];
+  inicio: string;
+  fim: string;
+}
+
+/** Fixed-times card in the chat: the first-run question ("setup") or the menu option ("edit"). */
+export interface FixedBlocksRequest {
+  mode: "setup" | "edit";
+  blocks: FixedBlock[];
 }
 
 export type ConfirmationForm =

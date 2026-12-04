@@ -424,12 +424,21 @@ function PeriodConfirmationCard({ card, active, onAnswer }: CardProps<PeriodCard
         <div role="note" className="mt-3 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100">
           <p className="flex items-center gap-1.5 font-medium">
             <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
-            Esse horário se sobrepõe a {overlaps.length === 1 ? "outro evento" : `${overlaps.length} eventos`}:
+            Esse horário se sobrepõe a{" "}
+            {overlaps.every((event) => event.fixo)
+              ? overlaps.length === 1
+                ? "um horário fixo seu"
+                : `${overlaps.length} horários fixos seus`
+              : overlaps.length === 1
+                ? "outro evento"
+                : `${overlaps.length} compromissos`}
+            :
           </p>
           <ul className="mt-1.5 space-y-0.5 pl-5">
             {overlaps.map((event) => (
               <li key={`${event.titulo}-${event.inicio}`} className="list-disc">
                 <span className="font-medium">{event.titulo}</span> · {when(event.inicio, event.fim)}
+                {event.fixo && <> · horário fixo seu, que não está no Google Agenda</>}
               </li>
             ))}
           </ul>

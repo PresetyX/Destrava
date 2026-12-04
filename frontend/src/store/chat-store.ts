@@ -3,7 +3,7 @@ import { persist } from "zustand/middleware";
 import { SYSTEM_PROMPT } from "@/lib/assistant-rules";
 import { createId, formatLongDate } from "@/lib/format";
 import { DEFAULT_MODEL_ID } from "@/lib/models";
-import type { ChatMessage, ConfirmationValues, ModelId } from "@/lib/types";
+import type { ChatMessage, ConfirmationValues, FixedBlock, ModelId } from "@/lib/types";
 import { ApiError, isAbortError, request } from "@/services/http";
 import {
   cancelDeadlineRequest,
@@ -17,6 +17,7 @@ import {
   inferenceService,
 } from "@/services/inference-service";
 import {
+  fixedBlocksAnswered,
   onboardingCanStop,
   onboardingQuickReplies,
   pendingOnboarding,
@@ -39,6 +40,8 @@ interface ChatState {
   answerConfirmation: (messageId: string, confirmed: boolean, values?: ConfirmationValues) => Promise<void>;
   /** The deadline form was sent (YYYY-MM-DD): plans the project with that date. */
   confirmDeadline: (messageId: string, deadline: string) => Promise<void>;
+  /** Fixed-times card: the blocks to save, or null ("Não tenho" / "Cancelar"). */
+  answerFixedBlocks: (messageId: string, blocks: FixedBlock[] | null) => Promise<void>;
   /** "Cancelar" on the deadline form: the project is not planned and the chat is free again. */
   cancelDeadline: (messageId: string) => Promise<void>;
   /** The user edited "Depende de" on a plan card that still waits for Sim or Não. */
@@ -56,10 +59,12 @@ let activeRequest: AbortController | null = null;
  * What blocks typing right now: a question waiting for the Sim or Não buttons, or the deadline
  * form of the latest message (date or "Cancelar"). Null when the user can type.
  */
-export const selectBlockedBy = (state: ChatState): "confirmation" | "card" | "deadline" | null => {
+export const selectBlockedBy = (state: ChatState): "confirmation" | "card" | "deadline" | "fixed" | null => {
   const pending = state.messages.find((message) => message.confirmation === "pending");
   if (pending) return pending.confirmationForm ? "card" : "confirmation";
-  return state.messages.at(-1)?.deadlineRequest?.status === "pending" ? "deadline" : null;
+  const last = state.messages.at(-1);
+  if (last?.fixedBlocks?.status === "pending") return "fixed";
+  return last?.deadlineRequest?.status === "pending" ? "deadline" : null;
 };
 
 /** True while typing is blocked (see selectBlockedBy). */
@@ -131,6 +136,8 @@ export const useChatStore = create<ChatState>()(
               patchMessage(reply.id, () => ({ projectPlan: chunk.plan }));
             } else if (chunk.type === "confirmation_request") {
               patchMessage(reply.id, () => ({ confirmation: "pending", confirmationLabels: chunk.labels }));
+            } else if (chunk.type === "fixed_blocks_request") {
+              patchMessage(reply.id, () => ({ fixedBlocks: { ...chunk.request, status: "pending" } }));
             } else if (chunk.type === "confirmation_form") {
               patchMessage(reply.id, () => ({ confirmation: "pending", confirmationForm: chunk.form }));
             } else if (chunk.type === "quick_replies") {
@@ -249,6 +256,23 @@ export const useChatStore = create<ChatState>()(
           if (!delivered) {
             patchMessage(messageId, (message) => ({
               deadlineRequest: { ...message.deadlineRequest!, status: "pending", confirmed: undefined },
+            }));
+          }
+        },
+
+        async answerFixedBlocks(messageId, blocks) {
+          const card = get().messages.find((message) => message.id === messageId)?.fixedBlocks;
+          if (get().isGenerating || card?.status !== "pending") return;
+
+          // Marked before the request: a double click cannot save twice.
+          patchMessage(messageId, (message) => ({
+            fixedBlocks: { ...message.fixedBlocks!, status: blocks ? "saved" : "skipped", saved: blocks ?? undefined },
+          }));
+          const label = blocks ? "Salvar horários" : card.mode === "setup" ? "Não tenho" : "Cancelar";
+          const delivered = await exchange(label, (_history, _modelId, signal) => fixedBlocksAnswered(blocks, signal));
+          if (!delivered) {
+            patchMessage(messageId, (message) => ({
+              fixedBlocks: { ...message.fixedBlocks!, status: "pending", saved: undefined },
             }));
           }
         },

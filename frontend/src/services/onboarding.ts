@@ -3,6 +3,10 @@
  *
  *   1. Sleep: when the user goes to sleep and wakes up. Saved on the account (PUT /perfil/sono);
  *      the backend never schedules anything in that window.
+ *   1b. Fixed times besides sleep (class, work, gym): a card with days of the week and time
+ *      ranges (PUT /perfil/horarios-fixos). They live only in Destrava, not on Google Calendar;
+ *      the Supervisor warns when an event overlaps them. "Não tenho" saves an empty list.
+ *      Editable later with the "Horários fixos" menu option ("configurar horários fixos").
  *   2. Free time ("hora livre"): the shortest gap in the calendar that is worth a task
  *      (15, 30, 45, 60 min or any value from 10 to 240). Saved on the account
  *      (PUT /perfil/hora-livre); smaller gaps are never offered to the planner.
@@ -23,6 +27,7 @@
  * Calibration and free time ask the unit instead of guessing: "10" (minutes, hours or days?) and
  * "2:20" (2h20 or 2 min e 20 s?) come back as buttons that can only be read one way.
  */
+import type { FixedBlock } from "@/lib/types";
 import { ApiError } from "./http";
 import type { InferenceChunk } from "./inference-service";
 import {
@@ -41,6 +46,8 @@ type Step =
   /** `choices`: buttons while asking "manhã ou noite?" for an ambiguous bedtime ("10"). */
   | { kind: "sleep"; canStop: boolean; choices?: string[] }
   | { kind: "wake"; sleep: string; canStop: boolean }
+  /** Answered on the card, not by text. `firstRun`: part of the first-run questions. */
+  | { kind: "fixed_blocks"; firstRun: boolean }
   /**
    * `thenCalibrate`: part of the first-run flow, calibration comes next.
    * `unitChoices`: the last answer had no unit ("30", "1:30"): buttons "30 min", "30 horas".
@@ -65,6 +72,8 @@ let step: Step | null = null;
 let needsCalibration = false;
 /** The account never chose its "hora livre" (the backend uses 30 min meanwhile). */
 let needsFreeSlot = false;
+/** The account never answered the fixed-times question (asked after the sleep step). */
+let needsFixedBlocks = false;
 
 const normalize = (text: string) =>
   text
@@ -78,11 +87,20 @@ const STOP = /^(parar|para|chega|depois|mais tarde|cancelar|cancela|sair)\b/;
 const SLEEP_COMMAND = /\b(configurar|mudar|alterar|trocar|ajustar|redefinir)\b.*\b(sono|dormir|acordar)\b|\bhorarios? de sono\b/;
 const FREE_SLOT_COMMAND =
   /\b(configurar|mudar|alterar|trocar|ajustar|redefinir)\b.*\bhoras? livres?\b|^(hora livre|tempo minimo livre)$/;
+const FIXED_COMMAND =
+  /\b(configurar|mudar|alterar|trocar|ajustar|editar|redefinir)\b.*\bhorarios? fixos?\b|^horarios? fixos?$/;
 const CALIBRATE_COMMAND = /^(calibrar|recalibrar|refazer (a )?calibracao|calibrar story points?)\b/;
 
 const ASK_SLEEP =
   "**Que horas você costuma dormir?** (ex.: 23h, meia-noite, 1 da manhã)";
 const ASK_WAKE = "**E que horas você costuma acordar?** (ex.: 7h, 6:30, 8 da manhã)";
+const ASK_FIXED =
+  "**Tem algum horário fixo em que você não pode, fora o sono?** Por exemplo, aulas, trabalho ou academia.\n\n" +
+  "Adicione no cartão abaixo os dias e os horários. Eles ficam salvos só aqui no Destrava, **não são criados no " +
+  "seu Google Agenda**; quando um evento cair em um deles, eu aviso antes de agendar. Se não tiver, clique em **Não tenho**.";
+const ASK_FIXED_EDIT =
+  "Estes são os seus **horários fixos** (salvos só aqui no Destrava, não no seu Google Agenda). " +
+  "Adicione, edite ou remova no cartão abaixo e clique em **Salvar horários**.";
 /** "pular" keeps the value in force: the 30 min default, or the one already chosen. */
 const askFreeSlotText = () =>
   "**Qual o tempo mínimo que você considera como \"hora livre\" na sua agenda?** " +
@@ -166,6 +184,9 @@ export async function startOnboarding(
   const profile: ProfileDto = await profileService.get(user.email, signal);
   needsCalibration = !profile.calibracao;
   needsFreeSlot = !profile.min_free_slot_configurado;
+  // Asked only right after the sleep step of a new account: accounts configured before this
+  // question existed are not interrupted (they can use "Horários fixos" in the menu).
+  needsFixedBlocks = !profile.sono && !profile.horarios_fixos_configurado;
   const firstName = user.name.split(" ")[0];
 
   if (!profile.sono) {
@@ -191,7 +212,7 @@ export async function startOnboarding(
 
 /** True when the open question can be left with the "Parar" button. */
 function stoppable(current: Step | null): boolean {
-  if (!current) return false;
+  if (!current || current.kind === "fixed_blocks") return false;
   return current.kind === "calibration" ? !current.firstRun : current.canStop;
 }
 
@@ -274,6 +295,7 @@ export function resetOnboarding(): void {
   account = null;
   needsCalibration = false;
   needsFreeSlot = false;
+  needsFixedBlocks = false;
 }
 
 /** After "Restaurar padrões": any half-answered question is dropped, nothing is pending any more. */
@@ -281,13 +303,20 @@ export function profileRestored(): void {
   step = null;
   needsCalibration = false;
   needsFreeSlot = false;
+  needsFixedBlocks = false;
 }
 
 /** True when this message answers an onboarding question (or asks to redo one). */
 export function routeToOnboarding(text: string): boolean {
   if (!email) return false;
   const t = normalize(text);
-  return step !== null || SLEEP_COMMAND.test(t) || FREE_SLOT_COMMAND.test(t) || CALIBRATE_COMMAND.test(t);
+  return (
+    step !== null ||
+    SLEEP_COMMAND.test(t) ||
+    FREE_SLOT_COMMAND.test(t) ||
+    FIXED_COMMAND.test(t) ||
+    CALIBRATE_COMMAND.test(t)
+  );
 }
 
 function* say(text: string): Generator<InferenceChunk> {
@@ -362,8 +391,19 @@ async function* answerWake(
   const saved =
     `Pronto, salvei na sua conta: você dorme das **${sleep}** às **${wake}** (${sleepHours(sleep, wake)} h). ` +
     "Não vou marcar nada nesse período.";
+  if (needsFixedBlocks && !current.canStop) {
+    step = { kind: "fixed_blocks", firstRun: true };
+    yield* say(`${saved}\n\n${ASK_FIXED}`);
+    yield { type: "fixed_blocks_request", request: { mode: "setup", blocks: [] } };
+    return;
+  }
+  yield* nextFirstRunStep(saved, current.canStop, signal);
+}
+
+/** First-run questions after sleep (and fixed times): free time, then calibration, then done. */
+async function* nextFirstRunStep(saved: string, canStop: boolean, signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
   if (needsFreeSlot) {
-    step = { kind: "free_slot", thenCalibrate: needsCalibration, canStop: current.canStop };
+    step = { kind: "free_slot", thenCalibrate: needsCalibration, canStop };
     yield* askFreeSlot(`${saved}\n\n${askFreeSlotText()}`);
     return;
   }
@@ -514,8 +554,66 @@ async function* answerCalibration(
   yield* say(current.firstRun ? `${calibrated}\n\n${WHAT_I_DO}` : `${calibrated} ${BACK_TO_WORK}`);
 }
 
+/**
+ * The fixed-times card was answered: `blocks` to save (possibly edited), or null for
+ * "Não tenho" (first run: saves an empty list) / "Cancelar" (menu: keeps what was saved).
+ */
+export async function* fixedBlocksAnswered(blocks: FixedBlock[] | null, signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
+  const current = step;
+  if (current?.kind !== "fixed_blocks" || !email) {
+    yield* say("Esse cartão era de uma configuração anterior. Para mudar seus horários fixos, use **Horários fixos** no menu da conta.");
+    return;
+  }
+  if (blocks === null && !current.firstRun) {
+    step = null;
+    yield* say("Tudo bem, mantive seus horários fixos como estavam.");
+    return;
+  }
+  const toSave = blocks ?? [];
+  try {
+    await profileService.saveFixedBlocks(email, toSave, signal);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 422) throw error;
+    // Invalid block: the card comes back with what the user had filled in.
+    yield* say(`${error.message} Ajuste no cartão abaixo.`);
+    yield { type: "fixed_blocks_request", request: { mode: current.firstRun ? "setup" : "edit", blocks: toSave } };
+    return;
+  }
+  const saved = toSave.length
+    ? "Anotado! Quando um evento cair em um desses horários, eu aviso antes de agendar. Eles ficam salvos só aqui " +
+      "no Destrava, não no seu Google Agenda. Para mudar depois, use **Horários fixos** no menu da conta."
+    : "Tudo bem, sem horários fixos. Se precisar, adicione depois em **Horários fixos** no menu da conta.";
+  if (!current.firstRun) {
+    step = null;
+    yield* say(`${saved} ${BACK_TO_WORK}`);
+    return;
+  }
+  needsFixedBlocks = false;
+  yield* nextFirstRunStep(saved, false, signal);
+  yield* tail();
+}
+
+/** Buttons of whatever question is open now: quick answers and, when it can be left, "Parar". */
+function* tail(): Generator<InferenceChunk> {
+  const options = onboardingQuickReplies();
+  if (options) yield { type: "quick_replies", options };
+  if (stoppable(step)) yield { type: "stop_option" };
+}
+
 export async function* onboardingStream(text: string, signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
   const t = normalize(text);
+  if (FIXED_COMMAND.test(t)) {
+    step = { kind: "fixed_blocks", firstRun: false };
+    const profile = await profileService.get(email!, signal);
+    yield* say(ASK_FIXED_EDIT);
+    yield { type: "fixed_blocks_request", request: { mode: "edit", blocks: profile.horarios_fixos ?? [] } };
+    return;
+  }
+  if (step?.kind === "fixed_blocks") {
+    // The chat is blocked while the card waits; a typed answer just points back to it.
+    yield* say("Responda no cartão de **Horários fixos** acima.");
+    return;
+  }
   if (SLEEP_COMMAND.test(t)) {
     step = { kind: "sleep", canStop: true };
     yield* say(ASK_SLEEP);
@@ -530,7 +628,5 @@ export async function* onboardingStream(text: string, signal?: AbortSignal): Asy
   else if (step?.kind === "calibration") yield* answerCalibration(step, text, signal);
   // Whatever question is open now: its quick answers ("15 min"…, "Não sei") and, when it can be
   // left, the "Parar" button.
-  const options = onboardingQuickReplies();
-  if (options) yield { type: "quick_replies", options };
-  if (stoppable(step)) yield { type: "stop_option" };
+  yield* tail();
 }

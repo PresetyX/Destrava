@@ -5,6 +5,7 @@ import type {
   ConfirmationLabels,
   ConfirmationValues,
   DeadlineRequest,
+  FixedBlocksRequest,
   MessageRole,
   ModelId,
   ProjectPlan,
@@ -44,6 +45,8 @@ export type InferenceChunk =
   | { type: "project_plan"; plan: ProjectPlan }
   /** The reply asks a yes/no question: show the buttons (Sim and Não unless `labels` says otherwise). */
   | { type: "confirmation_request"; labels?: ConfirmationLabels }
+  /** Onboarding: the fixed-times card (days of the week and time ranges) waits for an answer. */
+  | { type: "fixed_blocks_request"; request: FixedBlocksRequest }
   /** The Supervisor shows an editable card (period, day, time) with Confirmar and Cancelar. */
   | { type: "confirmation_form"; form: ConfirmationForm }
   /** Suggested answers (onboarding): buttons that send the text, typing still works. */

@@ -317,7 +317,15 @@ def texto_do_cartao(formulario: dict) -> str:
         return "Esse dia ou horário não deu certo. Confira o motivo no cartão abaixo e ajuste."
     if formulario.get("sobreposicoes"):
         verbo = "agendar" if acao == "criar" else "salvar"
-        return (f"{texto}\n\n**Atenção:** esse horário se sobrepõe a outro evento da sua agenda. "
+        fixos = [s for s in formulario["sobreposicoes"] if s.get("fixo")]
+        if len(fixos) == len(formulario["sobreposicoes"]):
+            # Só horário fixo: não está no Google Agenda, então a pessoa não o vê lá.
+            onde = "um horário fixo seu (que não está no Google Agenda)"
+        elif fixos:
+            onde = "outros compromissos: um evento da sua agenda e um horário fixo seu (que não está no Google Agenda)"
+        else:
+            onde = "outro evento da sua agenda"
+        return (f"{texto}\n\n**Atenção:** esse horário se sobrepõe a {onde}. "
                 f"Veja no cartão e decida se quer {verbo} mesmo assim.")
     return texto
 

@@ -13,7 +13,7 @@ from destrava.tools.editar import AgenteEditar, PedidoEdicao
 from destrava.tools.excluir import AgenteExcluir
 from destrava.agents.planejador import PedidoNaoEntendido
 from destrava.tools.visualizar import AgenteVisualizar
-from destrava.core import config
+from destrava.core import config, horarios_fixos
 from destrava.core.intencao import classificar_confirmacao, consulta_agenda, pede_projeto
 from destrava.core.llm_client import ErroLLM, extrair_json, perguntar
 from destrava.core.models import PedidoCriacao, PedidoVisualizacao
@@ -318,7 +318,8 @@ def _texto_sobreposicoes(sobreposicoes: list[dict]) -> str:
     for evento in sobreposicoes:
         inicio = datetime.fromisoformat(evento["inicio"])
         fim = datetime.fromisoformat(evento["fim"])
-        itens.append(f"'{evento['titulo']}' ({inicio:%d/%m}, {inicio:%H:%M}-{fim:%H:%M})")
+        fixo = ", horário fixo que não está no Google Agenda" if evento.get("fixo") else ""
+        itens.append(f"'{evento['titulo']}' ({inicio:%d/%m}, {inicio:%H:%M}-{fim:%H:%M}{fixo})")
     return f"Atenção: esse horário se sobrepõe a {', '.join(itens)}."
 
 
@@ -725,7 +726,9 @@ class AgenteSupervisor:
         return False
 
     def sobreposicoes(self, inicio: str, fim: str, ignorar_id: str | None = None) -> list[dict] | None:
-        """Eventos da agenda que se sobrepõem ao intervalo (None se a agenda não respondeu).
+        """Eventos da agenda e horários fixos que se sobrepõem ao intervalo (None se a agenda não respondeu).
+
+        Horários fixos vêm com "fixo": True (não estão no Google Agenda).
 
         ``ignorar_id``: o próprio evento, na edição. Eventos de dia inteiro só
         contam quando ``DIA_INTEIRO_BLOQUEIA`` está ligado.
@@ -747,7 +750,8 @@ class AgenteSupervisor:
                     continue
                 if datetime.fromisoformat(bloco["inicio"]) < b and datetime.fromisoformat(bloco["fim"]) > a:
                     encontrados.append({campo: bloco.get(campo) for campo in ("titulo", "inicio", "fim")})
-            return encontrados
+            # Horários fixos do perfil (aula, trabalho...), que não estão no Google Agenda.
+            return encontrados + horarios_fixos.sobrepostos(a, b)
         except Exception:
             # Sem uma consulta válida, não dá para dizer que o horário está livre.
             return None

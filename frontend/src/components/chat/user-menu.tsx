@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarCheck2, Clock, Gauge, LogOut, Moon, RotateCcw, Sparkles } from "lucide-react";
+import { CalendarCheck2, CalendarOff, Clock, Gauge, LogOut, Moon, RotateCcw, Sparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,7 @@ import { useUiStore } from "@/store/ui-store";
 const ADJUSTMENTS = [
   { label: "Ajustar horário de sono", command: "configurar sono", icon: Moon },
   { label: "Ajustar hora livre", command: "configurar hora livre", icon: Clock },
+  { label: "Horários fixos", command: "configurar horários fixos", icon: CalendarOff },
   { label: "Recalibrar story points", command: "calibrar", icon: Gauge },
 ] as const;
 

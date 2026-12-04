@@ -8,7 +8,9 @@ da conta é aplicado:
     - hora livre (min_free_slot_minutes) -> config.DURACAO_MINIMA_LIVRE: menor
       lacuna da agenda que conta como horário livre para encaixar uma tarefa
       (perfis sem esse campo continuam com o padrão de 30 minutos);
-    - calibração -> pomodoro.MINUTOS_POR_STORY_POINT (tempo de cada story point).
+    - calibração -> pomodoro.MINUTOS_POR_STORY_POINT (tempo de cada story point);
+    - horários fixos (aula, trabalho... fora do Google Agenda) ->
+      config.HORARIOS_FIXOS: o Supervisor avisa quando um evento cai neles.
 
 TODO(BD): o perfil ainda fica em data/perfis.json. Quando o banco de dados dos
 story points estiver pronto, trocar _ler_perfis/_gravar_perfis pelo acesso ao
@@ -18,6 +20,7 @@ Rotas:
     GET  /perfil                      perfil da conta (onboarding pendente?)
     PUT  /perfil/sono                 salva os horários de dormir e acordar
     PUT  /perfil/hora-livre           salva o tempo mínimo de uma "hora livre"
+    PUT  /perfil/horarios-fixos       salva os horários fixos (lista, pode ser vazia)
     POST /perfil/restaurar            volta sono, hora livre e story points ao padrão
     POST /perfil/interpretar          lê "11 da noite", "7h30", "1h30"...
 """
@@ -32,7 +35,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, StrictInt
 
-from destrava.core import config, pomodoro
+from destrava.core import config, horarios_fixos, pomodoro
 from destrava.core.horario import (
     interpretar_duracao,
     interpretar_horario,
@@ -122,6 +125,15 @@ def aplicar_perfil(perfil: dict[str, Any]) -> None:
     calibracao = perfil.get("calibracao") or {}
     pomodoro.MINUTOS_POR_STORY_POINT = int(calibracao.get("minutos_por_story_point") or _PADRAO_MINUTOS_SP)
     config.DURACAO_MINIMA_LIVRE = timedelta(minutes=min_free_slot_do_perfil(perfil))
+    config.HORARIOS_FIXOS = horarios_fixos_do_perfil(perfil)
+
+
+def horarios_fixos_do_perfil(perfil: dict[str, Any]) -> list[dict[str, Any]]:
+    """Horários fixos do perfil; lista vazia se faltar ou estiver inválido (editado à mão)."""
+    try:
+        return horarios_fixos.validar_blocos(perfil.get("horarios_fixos") or [])
+    except (ValueError, AttributeError, TypeError):
+        return []
 
 
 def ativar_conta(email: str | None) -> None:
@@ -212,6 +224,9 @@ def _resumo(email: str) -> dict[str, Any]:
         # Se o usuário já escolheu a hora livre, e o valor que vale (padrão 30).
         "min_free_slot_configurado": "min_free_slot_minutes" in perfil,
         "min_free_slot_minutes": min_free_slot_do_perfil(perfil),
+        # Se o usuário já respondeu a pergunta (mesmo que "Não tenho"), e os blocos.
+        "horarios_fixos_configurado": "horarios_fixos" in perfil,
+        "horarios_fixos": horarios_fixos_do_perfil(perfil),
         "calibracao": (
             {"minutos_por_story_point": calibracao["minutos_por_story_point"]} if calibracao else None
         ),
@@ -236,6 +251,18 @@ class HoraLivreRequest(BaseModel):
     email: str | None = None
     # Inteiro de verdade: "45" (texto) ou 45.5 não passam; a faixa é conferida na rota.
     min_free_slot_minutes: StrictInt
+
+
+class HorarioFixo(BaseModel):
+    nome: str | None = None
+    dias: list[StrictInt]
+    inicio: str
+    fim: str
+
+
+class HorariosFixosRequest(BaseModel):
+    email: str | None = None
+    horarios: list[HorarioFixo]
 
 
 class RestaurarRequest(BaseModel):
@@ -298,6 +325,20 @@ def salvar_hora_livre(corpo: HoraLivreRequest) -> dict[str, Any]:
     except ValueError as erro:
         raise HTTPException(status_code=422, detail=str(erro)) from erro
     _atualizar_perfil(conta, min_free_slot_minutes=minutos)
+    if conta == _email_ativo or _email_ativo is None:
+        ativar_conta(conta)
+    return _resumo(conta)
+
+
+@router.put("/perfil/horarios-fixos")
+def salvar_horarios_fixos(corpo: HorariosFixosRequest) -> dict[str, Any]:
+    """Horários fixos fora do sono (aula, trabalho...). Lista vazia = "Não tenho"."""
+    conta = _conta(corpo.email)
+    try:
+        blocos = horarios_fixos.validar_blocos([h.model_dump() for h in corpo.horarios])
+    except ValueError as erro:
+        raise HTTPException(status_code=422, detail=str(erro)) from erro
+    _atualizar_perfil(conta, horarios_fixos=blocos)
     if conta == _email_ativo or _email_ativo is None:
         ativar_conta(conta)
     return _resumo(conta)

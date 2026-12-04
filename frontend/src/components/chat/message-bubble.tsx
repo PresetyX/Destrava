@@ -15,6 +15,7 @@ import { CalendarPlanCard } from "./calendar-plan-card";
 import { Markdown } from "./markdown";
 import { ConfirmationCard } from "./confirmation-card";
 import { DeadlineForm } from "./deadline-form";
+import { FixedBlocksCard } from "./fixed-blocks-card";
 import { ProjectPlanCard } from "./project-plan-card";
 
 export const MessageBubble = memo(function MessageBubble({ message }: { message: ChatMessage }) {
@@ -54,6 +55,7 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
   const setTaskDependencies = useChatStore((state) => state.setTaskDependencies);
   const confirmDeadline = useChatStore((state) => state.confirmDeadline);
   const cancelDeadline = useChatStore((state) => state.cancelDeadline);
+  const answerFixedBlocks = useChatStore((state) => state.answerFixedBlocks);
   const answerConfirmation = useChatStore((state) => state.answerConfirmation);
   // Only the latest message's form can be sent: once the user moves on, it is a record.
   const isLatest = useChatStore((state) => state.messages.at(-1)?.id === message.id);
@@ -114,6 +116,17 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
           <div className="mt-4">
             <CalendarPlanCard actions={actions} />
           </div>
+        )}
+
+        {message.fixedBlocks && message.status === "done" && (
+          <FixedBlocksCard
+            initial={message.fixedBlocks.blocks}
+            mode={message.fixedBlocks.mode}
+            active={isLatest && !isGenerating}
+            answered={message.fixedBlocks.status === "pending" ? undefined : (message.fixedBlocks.saved ?? null)}
+            onSave={(blocks) => void answerFixedBlocks(message.id, blocks)}
+            onSkip={() => void answerFixedBlocks(message.id, null)}
+          />
         )}
 
         {message.deadlineRequest && message.status === "done" && (

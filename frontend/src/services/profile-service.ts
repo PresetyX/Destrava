@@ -4,11 +4,13 @@
  *   GET  /perfil?email=      -> sleep hours and calibration of the account (null when missing).
  *   PUT  /perfil/sono        -> saves the hours to sleep and wake up.
  *   PUT  /perfil/hora-livre  -> saves the shortest calendar gap that counts as free time.
+ *   PUT  /perfil/horarios-fixos -> saves the fixed busy times besides sleep (empty list = none).
  *   POST /perfil/restaurar   -> back to the defaults (sleep 22h-6h, free time 30 min, 60 min per story point).
  *   POST /perfil/interpretar -> reads "11 da noite", "7h30" or "1h30" from a free-text answer.
  *   GET  /calibracao         -> sample tasks with known story points.
  *   POST /calibracao         -> minutes the user would take for each one (null = skipped).
  */
+import type { FixedBlock } from "@/lib/types";
 import { request } from "./http";
 
 export interface SleepDto {
@@ -27,6 +29,10 @@ export interface ProfileDto {
   min_free_slot_configurado: boolean;
   /** Shortest gap, in minutes, that counts as free time for scheduling (30 by default). */
   min_free_slot_minutes: number;
+  /** False until the user answers the fixed-times question (even with "Não tenho"). */
+  horarios_fixos_configurado: boolean;
+  /** Fixed busy times besides sleep, not on Google Calendar. */
+  horarios_fixos: FixedBlock[];
 }
 
 /** Accepted range for the "hora livre", same as the backend (PUT /perfil/hora-livre). */
@@ -69,6 +75,14 @@ export const profileService = {
       method: "PUT",
       signal,
       ...json({ email, min_free_slot_minutes: minutes }),
+    });
+  },
+
+  saveFixedBlocks(email: string, blocks: FixedBlock[], signal?: AbortSignal): Promise<ProfileDto> {
+    return request<ProfileDto>("/perfil/horarios-fixos", {
+      method: "PUT",
+      signal,
+      ...json({ email, horarios: blocks }),
     });
   },
 

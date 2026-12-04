@@ -52,6 +52,7 @@ Linhas do NDJSON de `/chat/stream`:
 |---|---|
 | `GET /perfil` | Perfil da conta (`?email=`): sono, hora livre (`min_free_slot_minutes`, `min_free_slot_configurado`), calibração e se o onboarding está pendente |
 | `PUT /perfil/sono` | Salva a hora de dormir e de acordar (texto livre aceito) |
+| `PUT /perfil/horarios-fixos` | Salva os horários fixos fora do sono (aula, trabalho...), que não estão no Google Agenda: `{"horarios": [{"nome"?: "Aula", "dias": [0, 2, 4], "inicio": "19:00", "fim": "22:30"}]}` (0 = segunda; fim antes do início vira a noite; lista vazia = "Não tenho"). O Supervisor avisa como sobreposição (`"fixo": true`) quando um evento cai neles |
 | `PUT /perfil/hora-livre` | Salva `min_free_slot_minutes` (inteiro de 10 a 240): menor brecha da agenda que conta como horário livre. Sem esse campo no perfil, vale 30 |
 | `POST /perfil/restaurar` | Volta sono (22h-6h), hora livre (30 min) e story point (60 min) aos valores de fábrica. Grava os padrões no perfil, então o chat não refaz as perguntas iniciais |
 | `POST /perfil/interpretar` | Lê uma resposta do onboarding (`tipo`: `dormir`, `acordar`, `duracao` ou `minutos`). Resposta ambígua volta com `valor: null` e o que perguntar: `opcoes` (ex.: "10" para dormir → `["10:00", "22:00"]`) `sem_unidade` (ex.: "10" → minutos, horas ou dias?) ou `relogio` (ex.: "2:20" → `[2, 20]`: 2h20 ou 2 min e 20 s?). `duracao` (calibração) e `minutos` (hora livre) perguntam do mesmo jeito |

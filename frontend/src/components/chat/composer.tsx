@@ -7,6 +7,15 @@ import { selectBlockedBy, useChatStore } from "@/store/chat-store";
 
 const MAX_HEIGHT_PX = 200;
 
+/** What the input says while something above waits for an answer (typing is blocked). */
+const PLACEHOLDERS = {
+  deadline: "Escolha o prazo no calendário acima ou clique em Cancelar",
+  fixed: "Responda no cartão de horários fixos acima",
+  card: "Confira o cartão acima e clique em Confirmar ou Cancelar",
+  confirmation: "Responda com os botões acima",
+  none: "Peça algo ao Destrava…",
+} as const;
+
 export function Composer() {
   const sendMessage = useChatStore((state) => state.sendMessage);
   const stopGenerating = useChatStore((state) => state.stopGenerating);
@@ -62,15 +71,7 @@ export function Composer() {
           onChange={(event) => setValue(event.target.value)}
           onKeyDown={onKeyDown}
           disabled={awaitingAnswer}
-          placeholder={
-            blockedBy === "deadline"
-              ? "Escolha o prazo no calendário acima ou clique em Cancelar"
-              : blockedBy === "card"
-                ? "Confira o cartão acima e clique em Confirmar ou Cancelar"
-              : blockedBy === "confirmation"
-                ? "Responda com os botões acima"
-                : "Peça algo ao Destrava…"
-          }
+          placeholder={PLACEHOLDERS[blockedBy ?? "none"]}
           aria-describedby="chat-input-hint"
           className="min-h-10 flex-1 resize-none bg-transparent py-2 text-[0.9375rem] leading-relaxed text-white outline-none placeholder:text-slate-500 disabled:cursor-not-allowed"
         />
