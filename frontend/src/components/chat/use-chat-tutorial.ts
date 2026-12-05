@@ -1,32 +1,31 @@
-import { driver, type Driver, type DriveStep, type PopoverDOM } from "driver.js";
+import { driver, type Config, type Driver, type DriveStep, type PopoverDOM } from "driver.js";
 import { useCallback, useEffect, useRef } from "react";
-import type { User } from "@/lib/types";
-import { profileService } from "@/services/profile-service";
+import { useChatStore } from "@/store/chat-store";
 import { createAgendaTutorialStep } from "./agenda-tutorial";
 
-const seenWithoutStorage = new Set<string>();
+/**
+ * Guided tour of the chat (driver.js). It opens by itself at the end of every initial profile
+ * setup (the onboarding asks for it with the "start_tutorial" chunk) and from "Rever tutorial"
+ * in the account menu. Every step has "Pular etapa" (next step) and "Pular tutorial" (closes it).
+ */
 
-function hasSeenTutorial(key: string) {
-  if (seenWithoutStorage.has(key)) return true;
-  try {
-    return localStorage.getItem(key) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function rememberTutorial(key: string) {
-  try {
-    localStorage.setItem(key, "1");
-  } catch {
-    // Keep a manual opening from racing the automatic opening in this tab.
-    seenWithoutStorage.add(key);
-  }
-}
-
-function configureTutorialPopover({ closeButton, wrapper }: PopoverDOM) {
+/** Hook given to onPopoverRender: the footer gets "Pular etapa" and the corner "Pular tutorial". */
+export function configureTutorialPopover(popover: PopoverDOM, { driver: tour }: { driver: Driver }) {
+  const { closeButton, wrapper, footerButtons, previousButton } = popover;
   closeButton.textContent = "Pular tutorial";
+  closeButton.setAttribute("aria-label", "Pular tutorial");
   wrapper.setAttribute("aria-modal", "true");
+
+  const skip = document.createElement("button");
+  skip.type = "button";
+  skip.className = "chat-tutorial-skip-step";
+  const last = !tour.hasNextStep();
+  skip.textContent = "Pular etapa";
+  skip.addEventListener("click", () => (last ? tour.destroy() : tour.moveNext()));
+  // On the last step "Pular etapa" would only close: "Pular tutorial" already does that.
+  if (!last) footerButtons.parentElement?.insertBefore(skip, footerButtons);
+  // "Voltar" has nothing to go back to on the first step.
+  if (tour.isFirstStep()) previousButton.style.display = "none";
 }
 
 function getSteps(chat: Element): DriveStep[] {
@@ -40,8 +39,9 @@ function getSteps(chat: Element): DriveStep[] {
     {
       element: chat,
       popover: {
-        title: "Chat",
-        description: "Acompanhe as respostas do Destrava aqui. Você pode perguntar sobre horários livres e pedir ajuda para organizar seus compromissos.",
+        title: "Respostas do Destrava",
+        description:
+          "É aqui que aparecem as <strong>respostas do Destrava</strong>: os planos, as consultas à agenda e os cartões para você conferir e confirmar antes de qualquer mudança.",
         side: "bottom",
         align: "center",
       },
@@ -49,8 +49,16 @@ function getSteps(chat: Element): DriveStep[] {
     {
       element: '[data-tutorial="project"]',
       popover: {
-        title: "Criação de projetos",
-        description: "Para começar um projeto, conte ao Destrava o que você quer criar, quais funcionalidades precisa e até quando quer terminar.",
+        title: "O que você pode pedir",
+        description:
+          "Escreva aqui o seu pedido. O Destrava consegue:" +
+          '<ul class="chat-tutorial-list">' +
+          "<li><strong>Planejar um projeto</strong> até o prazo, dividido em etapas, e encaixar na sua agenda</li>" +
+          "<li><strong>Ver</strong> seus horários livres e compromissos: “Quais horários livres eu tenho amanhã?”</li>" +
+          "<li><strong>Agendar</strong> um compromisso: “Marque estudar cálculo amanhã das 14h às 16h”</li>" +
+          "<li><strong>Editar</strong> um evento: “Mude a reunião de sexta para das 16h às 17h”</li>" +
+          "<li><strong>Excluir</strong> um evento: “Exclua a reunião de sexta às 10h”</li>" +
+          "</ul>",
         side: "top",
         align: "center",
       },
@@ -70,7 +78,7 @@ function getSteps(chat: Element): DriveStep[] {
       element: '[data-tutorial="settings"]',
       popover: {
         title: "Configurações",
-        description: "No menu da conta, ajuste seus horários de sono e de tempo livre, calibre os story points ou abra o tutorial novamente.",
+        description: "No menu da conta, ajuste seus horários de sono e de tempo livre, calibre os story points ou clique em Rever tutorial para ver este passo a passo de novo.",
         side: "bottom",
         align: "end",
       },
@@ -79,15 +87,16 @@ function getSteps(chat: Element): DriveStep[] {
   ];
 }
 
-export function useChatTutorial(user: Pick<User, "id" | "email"> | null) {
+/** Returns the function that opens the tour (menu "Rever tutorial"). */
+export function useChatTutorial(enabled: boolean) {
   const driverRef = useRef<Driver | null>(null);
-  const email = user?.email;
-  const storageKey = user ? `destrava:chat-tutorial:${user.id}` : null;
+  // Bumped by the onboarding at the end of an initial profile setup.
+  const tutorialRequests = useChatStore((state) => state.tutorialRequests);
 
   const openTutorial = useCallback(() => {
-    if (!storageKey || driverRef.current?.isActive()) return false;
+    if (!enabled || driverRef.current?.isActive()) return;
     const chat = document.querySelector('[data-tutorial="chat"]');
-    if (!chat) return false;
+    if (!chat) return;
 
     const previouslyFocused = document.activeElement;
     function handleEscape(event: KeyboardEvent) {
@@ -98,13 +107,13 @@ export function useChatTutorial(user: Pick<User, "id" | "email"> | null) {
       tour.destroy();
     }
 
-    const tour: Driver = driver({
+    const config: Config = {
       steps: getSteps(chat),
       animate: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       scrollIntoView: false,
       overlayOpacity: 0.72,
       overlayClickBehavior: "none",
-      stageRadius: 12,
+      stageRadius: 16,
       stagePadding: 6,
       disableActiveInteraction: true,
       popoverClass: "chat-tutorial",
@@ -114,7 +123,7 @@ export function useChatTutorial(user: Pick<User, "id" | "email"> | null) {
       nextBtnText: "Próximo",
       doneBtnText: "Concluir",
       closeBtnLabel: "Pular tutorial",
-      onPopoverRender: configureTutorialPopover,
+      onPopoverRender: (popover, options) => configureTutorialPopover(popover, options),
       onDestroyed: () => {
         window.removeEventListener("keydown", handleEscape, true);
         driverRef.current = null;
@@ -122,40 +131,21 @@ export function useChatTutorial(user: Pick<User, "id" | "email"> | null) {
           previouslyFocused.focus({ preventScroll: true });
         }
       },
-    });
+    };
+    const tour: Driver = driver(config);
     driverRef.current = tour;
     window.addEventListener("keydown", handleEscape, true);
     tour.drive();
-    rememberTutorial(storageKey);
-    return true;
-  }, [storageKey]);
+  }, [enabled]);
 
+  // End of an initial profile setup: open the tour once the "Tudo pronto!" message is on screen.
   useEffect(() => {
-    if (!email || !storageKey) return;
-    let cancelled = false;
-    const frame = requestAnimationFrame(() => {
-      // Import the browser's existing record before deciding on automatic playback.
-      void profileService.registerTutorial(email, hasSeenTutorial(storageKey))
-        .then(({ exibir }) => {
-          if (!cancelled && exibir && !hasSeenTutorial(storageKey)) openTutorial();
-        })
-        .catch(() => {
-          // Automatic playback requires a decision from the account's profile.
-        });
-    });
+    if (!enabled || tutorialRequests === 0) return;
+    const timer = window.setTimeout(openTutorial, 600);
+    return () => window.clearTimeout(timer);
+  }, [enabled, tutorialRequests, openTutorial]);
 
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(frame);
-      driverRef.current?.destroy();
-    };
-  }, [email, openTutorial, storageKey]);
+  useEffect(() => () => driverRef.current?.destroy(), []);
 
-  return useCallback(() => {
-    if (email && openTutorial()) {
-      void profileService.registerTutorial(email, true).catch(() => {
-        // The browser record can be imported on the next visit.
-      });
-    }
-  }, [email, openTutorial]);
+  return openTutorial;
 }

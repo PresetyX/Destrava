@@ -183,7 +183,7 @@ export function UserMenu({
                 onShowTutorial();
               }}
             >
-              Ver tutorial
+              Rever tutorial
             </MenuItem>
             <p className="px-3 pt-1.5 pb-1 text-[0.68rem] font-medium tracking-wide text-muted uppercase">
               Preferências

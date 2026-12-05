@@ -158,7 +158,9 @@ function renderAgendaFrame({ description, nextButton }: PopoverDOM, index: numbe
   nextButton.textContent = index === frames.length - 1 ? "Concluir" : agendaNextLabel;
 }
 
-export function createAgendaTutorialStep(configurePopover: (popover: PopoverDOM) => void): DriveStep {
+export function createAgendaTutorialStep(
+  configurePopover: (popover: PopoverDOM, options: HookOpts) => void,
+): DriveStep {
   let frameIndex = 0;
 
   const goToFrame = (index: number, { state, driver }: HookOpts) => {
@@ -177,8 +179,8 @@ export function createAgendaTutorialStep(configurePopover: (popover: PopoverDOM)
       doneBtnText: agendaNextLabel,
       side: "bottom",
       align: "end",
-      onPopoverRender(popover) {
-        configurePopover(popover);
+      onPopoverRender(popover, options) {
+        configurePopover(popover, options);
         popover.description.setAttribute("aria-live", "polite");
         popover.description.tabIndex = 0;
         frameIndex = 0;

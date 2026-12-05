@@ -50,6 +50,8 @@ export type InferenceChunk =
   | { type: "quick_replies"; options: string[] }
   /** The open question can be left: show the "Parar" button (it sends "parar"). */
   | { type: "stop_option" }
+  /** End of the initial profile setup: open the guided tour of the interface. */
+  | { type: "start_tutorial" }
   /** Project described: show the deadline form; the planner runs after it is sent. */
   | { type: "deadline_request"; request: DeadlineRequest }
   /** The request was settled (scheduled, cancelled, impossible): the chat starts over next time. */

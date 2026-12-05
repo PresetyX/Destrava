@@ -20,7 +20,7 @@ export function ChatScreen() {
   const user = useAuthStore((state) => state.user);
   const hydrated = useAuthStore((state) => state.hydrated);
   const isSidebarOpen = useUiStore((state) => state.panelView !== "closed");
-  const showTutorial = useChatTutorial(hydrated ? user : null);
+  const showTutorial = useChatTutorial(hydrated && user !== null);
 
   // Route guard: /chat is only reachable with a session.
   useEffect(() => {
