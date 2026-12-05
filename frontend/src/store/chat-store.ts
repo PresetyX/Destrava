@@ -3,14 +3,17 @@ import { persist } from "zustand/middleware";
 import { SYSTEM_PROMPT } from "@/lib/assistant-rules";
 import { createId, formatLongDate } from "@/lib/format";
 import { DEFAULT_MODEL_ID } from "@/lib/models";
-import type { ChatMessage, ConfirmationValues, FixedBlock, ModelId } from "@/lib/types";
+import type { ChatMessage, ConfirmationValues, FixedBlock, ModelId, ProjectTask } from "@/lib/types";
 import { ApiError, isAbortError, request } from "@/services/http";
 import {
   cancelDeadlineRequest,
+  pendingPlan,
   planWithDeadline,
+  replacePendingTask,
   resetProjectPlanner,
   updatePendingDependencies,
 } from "@/services/project-planner";
+import { projectService } from "@/services/project-service";
 import {
   type InferenceChunk,
   type InferenceMessage,
@@ -29,6 +32,8 @@ interface ChatState {
   messages: ChatMessage[];
   selectedModelId: ModelId;
   isGenerating: boolean;
+  /** A step of the pending plan is being replanned: the plan buttons wait for it. */
+  isReplanning: boolean;
   /** The last reply settled the request: the next message starts a fresh conversation. */
   conversationEnded: boolean;
   /** Bumped at the end of an initial profile setup: the chat screen opens the guided tour. */
@@ -48,6 +53,14 @@ interface ChatState {
   cancelDeadline: (messageId: string) => Promise<void>;
   /** The user edited "Depende de" on a plan card that still waits for Sim or Não. */
   setTaskDependencies: (messageId: string, step: number, dependsOn: number[]) => void;
+  /**
+   * "Replanejar" on a plan card that still waits for Sim or Não: the planner rewrites that step
+   * from the user's comment and the new version replaces it. Rejects with the error to show on
+   * the card; an aborted request (Cancelar) resolves without changing anything.
+   */
+  replanTask: (messageId: string, step: number, feedback: string, signal: AbortSignal) => Promise<void>;
+  /** "Desfazer" after a replan: puts the previous version of the step back. */
+  restoreTask: (messageId: string, task: ProjectTask) => void;
   stopGenerating: () => void;
   resetConversation: () => void;
   /** Opens the chat with the first-run questions (sleep, free time, calibration) when the profile lacks them. */
@@ -192,6 +205,7 @@ export const useChatStore = create<ChatState>()(
         messages: [],
         selectedModelId: DEFAULT_MODEL_ID,
         isGenerating: false,
+        isReplanning: false,
         conversationEnded: false,
         tutorialRequests: 0,
 
@@ -199,7 +213,7 @@ export const useChatStore = create<ChatState>()(
 
         async sendMessage(text) {
           const content = text.trim();
-          if (!content || get().isGenerating || selectAwaitingAnswer(get())) return;
+          if (!content || get().isGenerating || get().isReplanning || selectAwaitingAnswer(get())) return;
 
           // The Supervisor has no memory: once a request is settled, a new message is a new chat.
           // Waits for the backend reset so it cannot wipe what this new message asks for.
@@ -218,7 +232,7 @@ export const useChatStore = create<ChatState>()(
 
         async answerConfirmation(messageId, confirmed, values) {
           const question = get().messages.find((message) => message.id === messageId);
-          if (get().isGenerating || question?.confirmation !== "pending") return;
+          if (get().isGenerating || get().isReplanning || question?.confirmation !== "pending") return;
           const card = question.confirmationForm;
 
           // Marked before the request: a double click cannot answer twice.
@@ -294,9 +308,43 @@ export const useChatStore = create<ChatState>()(
 
         setTaskDependencies(messageId, step, dependsOn) {
           const message = get().messages.find((item) => item.id === messageId);
-          if (get().isGenerating || message?.confirmation !== "pending" || !message.projectPlan) return;
+          if (get().isGenerating || get().isReplanning) return;
+          if (message?.confirmation !== "pending" || !message.projectPlan) return;
           // The planner keeps the plan that "Sim" sends; the message keeps what the card shows.
           const plan = updatePendingDependencies(step, dependsOn);
+          if (plan) patchMessage(messageId, () => ({ projectPlan: plan }));
+        },
+
+        async replanTask(messageId, step, feedback, signal) {
+          const message = get().messages.find((item) => item.id === messageId);
+          const plan = pendingPlan();
+          if (get().isGenerating || get().isReplanning) {
+            throw new ApiError("Aguarde a resposta anterior terminar.", "Busy");
+          }
+          if (message?.confirmation !== "pending" || !message.projectPlan || !plan) {
+            throw new ApiError("Este plano não pode mais ser alterado.", "PlanSettled");
+          }
+
+          set({ isReplanning: true });
+          try {
+            const task = await projectService.replanStep(plan, step, feedback.trim(), get().selectedModelId, signal);
+            const updated = replacePendingTask(task);
+            if (!updated) throw new ApiError("Este plano não pode mais ser alterado.", "PlanSettled");
+            patchMessage(messageId, () => ({ projectPlan: updated }));
+          } catch (error) {
+            if (isAbortError(error)) return;
+            throw error instanceof ApiError
+              ? error
+              : new ApiError("Não consegui replanejar a etapa agora. Tente de novo.");
+          } finally {
+            set({ isReplanning: false });
+          }
+        },
+
+        restoreTask(messageId, task) {
+          const message = get().messages.find((item) => item.id === messageId);
+          if (get().isGenerating || get().isReplanning || message?.confirmation !== "pending") return;
+          const plan = replacePendingTask(task);
           if (plan) patchMessage(messageId, () => ({ projectPlan: plan }));
         },
 
@@ -322,7 +370,7 @@ export const useChatStore = create<ChatState>()(
         resetConversation() {
           activeRequest?.abort();
           void startOver();
-          set({ messages: [], isGenerating: false, conversationEnded: false });
+          set({ messages: [], isGenerating: false, isReplanning: false, conversationEnded: false });
           // Questions still unanswered: ask them again in the new, empty thread.
           const account = pendingOnboarding();
           if (account) void get().beginOnboarding(account).catch(() => undefined);

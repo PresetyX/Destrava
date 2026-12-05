@@ -20,13 +20,16 @@ horário de config.FUSO. O formato completo está em docs/contrato.md.
                   saída:   {"tarefas": [{"etapa", "titulo", "objetivo",
                                          "entregaveis", "demonstracao",
                                          "dependencias", "story_points"}]}
-                  Só o plano, em JSON, com os story points do LLM.
+                  Só o plano, em JSON, com os story points do LLM. Depois dá
+                  para replanejar uma etapa: o número dela e o que não ficou bom.
 
     4 projeto     O mesmo fluxo do chat web: Planejador + story points da rede
                   neural + encaixe na agenda (Supervisor), com prévia e
                   confirmação antes de criar qualquer evento. O prazo é lido do
                   próprio texto ("até sexta", "tenho uma semana", "20/12"); se
-                  não houver, é perguntado.
+                  não houver, é perguntado. Antes de agendar, dá para replanejar
+                  uma etapa dizendo o que não ficou bom (como o botão Replanejar
+                  do chat web).
 
     5 supervisor  Conversa em texto livre com o Supervisor: consultar horários,
                   criar, editar ou excluir eventos (sempre com confirmação). Um
@@ -206,8 +209,88 @@ def rodar_planejador() -> bool:
             print(erro.resposta_original)
         except Exception as erro:
             print(f"[erro] {erro}")
+        else:
+            try:
+                if _replanejar_etapas(projeto, prazo, plano["tarefas"], estimar=False):
+                    print(json.dumps(plano, ensure_ascii=False, indent=2))
+            except _Sair:
+                return False
 
         return True
+
+
+# ---------------------------------------------------------------------------
+# Replanejar uma etapa (opções 3 e 4)
+# ---------------------------------------------------------------------------
+
+
+def _mostrar_tarefa(tarefa: dict, rotulo: str) -> None:
+    dependencias = dependencias_da_tarefa(tarefa) or []
+    depende = f", depende de {', '.join(map(str, dependencias))}" if dependencias else ""
+    tempo = tarefa.get("tempo_estimado_minutos")
+    tempo = f", ~{_duracao(tempo)}" if tempo else ""
+    print(f"\n  {rotulo}: {tarefa['etapa']}. {tarefa['titulo']} [{tarefa['story_points']} SP{tempo}{depende}]")
+    print(f"     Objetivo: {tarefa['objetivo']}")
+    print(f"     Entregáveis: {tarefa['entregaveis']}")
+    print(f"     Demonstração: {tarefa['demonstracao']}")
+
+
+def _replanejar_etapas(projeto: str, prazo: str, tarefas: list[dict], estimar: bool) -> bool:
+    """Deixa o usuário refazer etapas do plano, uma por vez, dizendo o que não ficou bom.
+
+    A nova versão substitui a anterior em `tarefas` só depois de um "sim".
+    Enter sem número segue em frente; Enter sem comentário cancela a etapa.
+
+    Args:
+        estimar: troca os story points do LLM pelos da rede neural (opção 4).
+
+    Returns:
+        True se alguma etapa foi trocada.
+
+    Raises:
+        _Sair: o usuário digitou 'sair'.
+    """
+    etapas = {tarefa["etapa"]: indice for indice, tarefa in enumerate(tarefas)}
+    trocou = False
+    while True:
+        escolha = _ler("Replanejar alguma etapa? (número da etapa; Enter para seguir): ")
+        if not escolha:
+            return trocou
+        if not escolha.isdigit() or int(escolha) not in etapas:
+            print(f"Digite o número de uma etapa de 1 a {len(tarefas)}, ou Enter para seguir.")
+            continue
+
+        indice = etapas[int(escolha)]
+        original = tarefas[indice]
+        _mostrar_tarefa(original, "Etapa atual")
+        feedback = _ler("\nO que não ficou bom? (Enter cancela): ")
+        if not feedback:
+            print("Ok, a etapa continua igual.\n")
+            continue
+
+        print("\nReplanejando a etapa...")
+        try:
+            nova = _obter_planejador().refazer_etapa(projeto, prazo, tarefas, original["etapa"], feedback)
+        except ErroPlanejador as erro:
+            print(f"[resposta fora do contrato] {erro}\n")
+            continue
+        except ValueError as erro:
+            print(f"[erro] {erro}\n")
+            continue
+        except Exception as erro:
+            print(f"[erro] O planejador não está disponível: {erro}\n")
+            continue
+
+        if estimar:
+            estimar_story_points([nova])
+        _mostrar_tarefa(original, "Antes ")
+        _mostrar_tarefa(nova, "Depois")
+        if _perguntar_sim_ou_nao("\nUsar a nova versão? (sim/não): "):
+            tarefas[indice] = nova
+            trocou = True
+            print(f"Etapa {nova['etapa']} substituída.\n")
+        else:
+            print("Ok, mantive a versão anterior.\n")
 
 
 # ---------------------------------------------------------------------------
@@ -381,6 +464,11 @@ def rodar_projeto(texto: str | None = None) -> bool:
 
         estimar_story_points(tarefas)
         _mostrar_plano(tarefas)
+
+        # Sem prazo ainda, o Planejador usa o mesmo provisório do plano (só contexto).
+        prazo_planejamento = prazo or (_hoje() + timedelta(days=PRAZO_PROVISORIO_DIAS)).isoformat()
+        if _replanejar_etapas(texto, prazo_planejamento, tarefas, estimar=True):
+            _mostrar_plano(tarefas)
 
         if prazo is None:
             prazo = _pedir_prazo(supervisor)

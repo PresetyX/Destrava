@@ -19,7 +19,7 @@ import {
   normalizeText as normalize,
 } from "@/lib/intent";
 import { createId } from "@/lib/format";
-import type { DeadlineRequest, ModelId, ProjectPlan } from "@/lib/types";
+import type { DeadlineRequest, ModelId, ProjectPlan, ProjectTask } from "@/lib/types";
 import { toCalendarEvent } from "./contracts";
 import { ApiError } from "./http";
 import type { InferenceChunk } from "./inference-service";
@@ -71,6 +71,30 @@ export function updatePendingDependencies(step: number, dependsOn: number[]): Pr
   };
   pendingSchedule = { ...pendingSchedule, plan };
   return plan;
+}
+
+/**
+ * A step of the plan card was replanned (or put back with "Desfazer"), before "Confirmar plano".
+ * Returns the updated plan, or null when this plan is no longer waiting to be scheduled.
+ */
+export function replacePendingTask(task: ProjectTask): ProjectPlan | null {
+  if (!pendingSchedule || awaitingConfirm) return null;
+  const plan: ProjectPlan = {
+    ...pendingSchedule.plan,
+    tasks: pendingSchedule.plan.tasks.map((current) =>
+      // "Sugestão da IA" keeps going back to the planner's first guess.
+      current.step === task.step
+        ? { ...task, suggestedDependsOn: current.suggestedDependsOn ?? task.suggestedDependsOn }
+        : current,
+    ),
+  };
+  pendingSchedule = { ...pendingSchedule, plan };
+  return plan;
+}
+
+/** The plan waiting for "Confirmar plano", as the planner keeps it (null when none). */
+export function pendingPlan(): ProjectPlan | null {
+  return awaitingConfirm ? null : (pendingSchedule?.plan ?? null);
 }
 
 /** True while a plan or a calendar preview waits for its buttons. */
@@ -285,7 +309,8 @@ function* offerPlan(plan: ProjectPlan, description: string): Generator<Inference
     value:
       `${summarize(plan)}\n\n` +
       "**Antes de responder, confira as dependências no cartão:** clique nos números em *Depende de* para " +
-      "dizer o que precisa ficar pronto antes de cada etapa. As que não dependem de nenhuma podem ser feitas em qualquer ordem.\n\n" +
+      "dizer o que precisa ficar pronto antes de cada etapa. As que não dependem de nenhuma podem ser feitas em qualquer ordem. " +
+      "Se alguma etapa não ficou boa, use **Replanejar** e diga o que mudar.\n\n" +
       `Quer que eu encaixe essas etapas nos seus horários livres do Google Agenda até **${longDate(plan.deadline)}**?`,
   };
   yield { type: "project_plan", plan };

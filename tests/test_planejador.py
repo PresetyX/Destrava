@@ -163,3 +163,88 @@ def test_esquema_enviado_ao_ollama_exige_os_sete_campos():
         "demonstracao", "dependencia", "story_points",
     }
     assert tarefa_esquema["additionalProperties"] is False
+
+
+# ---------------------------------------------------------------- replanejar uma etapa
+
+PLANO_ATUAL = [
+    {**tarefa(1), "titulo": "Cadastrar aluno", "entregaveis": "rota POST /alunos", "dependencias": []},
+    {**tarefa(2), "titulo": "Listar alunos", "entregaveis": "rota GET /alunos", "dependencias": [1]},
+    {**tarefa(3), "titulo": "Excluir aluno", "entregaveis": "rota DELETE /alunos/{id}", "dependencias": [1, 2]},
+]
+for _t in PLANO_ATUAL:
+    _t.pop("dependencia")
+
+
+def refazer(monkeypatch, resposta, etapa=2, feedback="o título está genérico", tarefas=PLANO_ATUAL):
+    if not isinstance(resposta, str):
+        resposta = json.dumps(resposta, ensure_ascii=False)
+    chamadas = []
+
+    def perguntar_falso(prompt, formato=None):
+        chamadas.append((prompt, formato))
+        return resposta
+
+    monkeypatch.setattr(modulo, "perguntar", perguntar_falso)
+    nova = AgentePlanejador(rag=RagFalso()).refazer_etapa(
+        "Uma API de alunos.", PRAZO, tarefas, etapa, feedback
+    )
+    return nova, chamadas
+
+
+def test_refazer_etapa_monta_o_prompt_com_o_plano_e_o_feedback(monkeypatch):
+    _, chamadas = refazer(monkeypatch, tarefa(2, dependencia=1, titulo="Professor vê os alunos"))
+    prompt, formato = chamadas[0]
+
+    assert formato == modulo.ESQUEMA_TAREFA
+    assert "1. Cadastrar aluno: rota POST /alunos" in prompt   # anterior, com entregáveis
+    assert "Etapa a refazer: 2" in prompt
+    assert "3. Excluir aluno" in prompt                          # posterior, só o título
+    assert "o título está genérico" in prompt
+    assert '"titulo": "Listar alunos"' in prompt                 # etapa original
+    assert '"dependencia": 1' in prompt                          # no formato do modelo
+    assert "{{" not in prompt
+
+
+def test_refazer_etapa_mantem_numero_e_dependencias_da_original(monkeypatch):
+    # O modelo erra a etapa e a dependência: o agente usa as da etapa original.
+    nova, _ = refazer(
+        monkeypatch, tarefa(9, dependencia=0, titulo="Professor vê os alunos", story_points=2), etapa=3
+    )
+
+    assert nova["etapa"] == 3
+    assert nova["dependencias"] == [1, 2]
+    assert "dependencia" not in nova
+    assert nova["titulo"] == "Professor vê os alunos"
+    assert nova["story_points"] == 2
+
+
+def test_refazer_etapa_aceita_resposta_em_bloco_markdown(monkeypatch):
+    resposta = "```json\n" + json.dumps(tarefa(2, dependencia=1)) + "\n```"
+    nova, _ = refazer(monkeypatch, resposta)
+    assert nova["etapa"] == 2
+
+
+@pytest.mark.parametrize(
+    "resposta",
+    ["não é json", {"tarefas": [tarefa(1)]}, tarefa(2, titulo="   "), tarefa(2, story_points=0)],
+)
+def test_refazer_etapa_rejeita_resposta_fora_do_contrato(monkeypatch, resposta):
+    with pytest.raises(ErroPlanejador):
+        refazer(monkeypatch, resposta)
+
+
+@pytest.mark.parametrize(
+    ("etapa", "feedback"),
+    [(2, ""), (2, "   "), (7, "ficou ruim"), (2, "x" * (modulo.MAX_FEEDBACK + 1))],
+)
+def test_refazer_etapa_valida_a_entrada(monkeypatch, etapa, feedback):
+    with pytest.raises(ValueError):
+        refazer(monkeypatch, tarefa(2), etapa=etapa, feedback=feedback)
+
+
+def test_refazer_etapa_aceita_plano_com_dependencia_antiga(monkeypatch):
+    antigo = [tarefa(1), tarefa(2, dependencia=1)]
+    nova, chamadas = refazer(monkeypatch, tarefa(2, dependencia=0), tarefas=antigo)
+    assert nova["dependencias"] == [1]
+    assert '"dependencia": 1' in chamadas[0][0]

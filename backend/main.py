@@ -14,7 +14,12 @@ from backend.calendario import router as calendario_router
 from backend.chat import modelo_ollama, router as chat_router
 from backend import perfil
 from backend.story_points import ErroStoryPoints, EstimadorStoryPoints, criar_estimador
-from destrava.agents.planejador import AgentePlanejador, ErroPlanejador, PedidoNaoEntendido
+from destrava.agents.planejador import (
+    MAX_FEEDBACK,
+    AgentePlanejador,
+    ErroPlanejador,
+    PedidoNaoEntendido,
+)
 from destrava.agents.supervisor import AgenteSupervisor
 from destrava.tools.visualizar import AgenteVisualizar
 from destrava.core import config
@@ -307,6 +312,63 @@ def criar_projeto(
     if prazo is None:
         resposta["precisa_prazo"] = True
     return resposta
+
+
+class ReplanejarEtapaRequest(BaseModel):
+    """Pedido para refazer UMA etapa de um plano que ainda não foi agendado."""
+
+    # O texto do projeto, o prazo e o plano atual vêm do cartão: o backend não
+    # guarda o plano entre um pedido e outro.
+    texto: str
+    prazo: str
+    tarefas: list[dict[str, Any]] = Field(min_length=1)
+    etapa: StrictInt
+    # O que o usuário não gostou na etapa.
+    feedback: str = Field(max_length=MAX_FEEDBACK)
+    modelo: str | None = None
+
+    @field_validator("texto", "feedback")
+    @classmethod
+    def validar_texto(cls, texto: str) -> str:
+        texto = texto.strip()
+        if not texto:
+            raise ValueError("O texto não pode ser vazio.")
+        return texto
+
+
+@app.post("/projetos/etapas/replanejar")
+def replanejar_etapa(corpo: ReplanejarEtapaRequest, request: Request) -> dict[str, object]:
+    """Gera uma nova versão de uma etapa a partir do comentário do usuário.
+
+    Devolve só a etapa nova ({"tarefa": {...}}), com o mesmo número e as mesmas
+    dependências da original, e os story points da rede neural, como em POST
+    /projetos. Quem chama troca a etapa no plano.
+    """
+    print(f"Replanejando a etapa {corpo.etapa}: {corpo.feedback}")
+    planejador: AgentePlanejador = request.app.state.planejador
+    try:
+        opcoes = {"modelo": modelo_ollama(corpo.modelo)} if corpo.modelo else {}
+        tarefa = planejador.refazer_etapa(
+            corpo.texto, corpo.prazo, corpo.tarefas, corpo.etapa, corpo.feedback, **opcoes
+        )
+    except ErroPlanejador as erro:
+        raise HTTPException(status_code=502, detail=str(erro)) from erro
+    except ValueError as erro:
+        raise HTTPException(status_code=422, detail=str(erro)) from erro
+    except Exception as erro:
+        raise HTTPException(
+            status_code=503,
+            detail=f"O planejador não está disponível: {erro}",
+        ) from erro
+
+    predictor: EstimadorStoryPoints = request.app.state.story_points_predictor
+    try:
+        tarefa["story_points"] = predictor.prever_lote([tarefa])[0]
+    except ErroStoryPoints as erro:
+        raise HTTPException(status_code=503, detail=str(erro)) from erro
+    tarefa["tempo_estimado_minutos"] = minutos_de_trabalho(tarefa)
+    print(json.dumps(tarefa, ensure_ascii=False, indent=2))
+    return {"tarefa": tarefa}
 
 
 def _registrar_observacao(minutos_por_story_point: float) -> None:
