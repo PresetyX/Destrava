@@ -369,7 +369,8 @@ Escreva o projeto e, se quiser, o prazo na mesma mensagem: *"Quero criar um app 
 
 1. O **Planejador** divide o projeto em etapas (com o RAG) e o modelo de story points estima cada uma.
 2. O **Supervisor** classifica o prazo (tranquilo, corrido ou impossível), encaixa as etapas nos horários livres em blocos Pomodoro, respeitando o sono e uma reserva mínima de 2 h livres por dia, e mostra a prévia (`POST /projetos/agendar`).
-3. Só depois do "sim" os eventos são criados (`POST /projetos/agendar/confirmar`).
+3. Se houver dias marcados como **ocupado o dia inteiro** (viagem, feriado) antes do prazo, o Supervisor não coloca etapas neles e pergunta quais dias podem ser usados, mostrando o prazo nos dois casos. Se a escolha mudar a classificação do prazo, a prévia avisa e pede para revisar (`POST /projetos/agendar/autorizar-dia-inteiro`). Criar ou editar um evento pelo chat num desses dias também pede permissão ("Agendar mesmo assim").
+4. Só depois do "sim" os eventos são criados (`POST /projetos/agendar/confirmar`).
 
 ### Concluir uma etapa
 

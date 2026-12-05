@@ -287,6 +287,7 @@ Código: `destrava/agents/supervisor.py`. Prompt: `destrava/prompts/supervisor.p
 | `executar(pedido)` | Texto livre do chat | `backend/chat.py` (`/chat/stream`) |
 | `confirmar_evento(confirmado)` | `bool` | Botões Sim/Não para um evento avulso |
 | `preparar_agendamento(prazo, tarefas)` | Prazo `AAAA-MM-DD` e tarefas do Planejador | `POST /projetos/agendar` |
+| `confirmar_autorizacao_dia_inteiro(autorizado, dias=None)` | `bool` e datas liberadas | `POST /projetos/agendar/autorizar-dia-inteiro` |
 | `confirmar_agendamento(confirmado)` | `bool` | `POST /projetos/agendar/confirmar` |
 | `interpretar_prazo(texto)` | Texto | Devolve `date` ou `None` (`core/prazo.py`, sem LLM) |
 | `receber_planejamento(prazo, tarefas)`, `consultar_periodos_projeto(prazo, tarefas)` | Como `preparar_agendamento` | Passos internos do agendamento |

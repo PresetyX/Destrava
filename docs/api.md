@@ -25,6 +25,8 @@ O frontend só fala com esta API. Erros de validação voltam como `422`; as rot
 | `POST /chat/confirmar` | Clique em Sim ou Não. Entrada: `{"confirmado": true ou false}`. Saída: NDJSON. No chat web, texto digitado não confirma |
 | `POST /chat/reiniciar` | Zera as confirmações pendentes (nova conversa) |
 | `POST /projetos/agendar` | `{prazo, tarefas}`: classifica o prazo e devolve a prévia, sem criar nada |
+| `POST /projetos/agendar/autorizar-dia-inteiro` | `{confirmado, dias?}`: responde à pergunta dos dias ocupados o dia inteiro (status `autorizacao_dia_inteiro`). `dias` são as datas `AAAA-MM-DD` liberadas (sem a lista, todas). Devolve a prévia; se a escolha mudar a classificação do prazo, vem `prazo_alterado: true` e `classificacao_original` |
+| `POST /projetos/agendar/simular-dia-inteiro` | `{dias}`: classificação do prazo liberando só esses dias (o cartão chama a cada clique). Não responde à pergunta nem cria nada |
 | `POST /projetos/agendar/confirmar` | `{confirmado}`: cria os eventos da prévia (ou cancela) |
 
 Linhas do NDJSON de `/chat/stream`:
