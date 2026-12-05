@@ -289,6 +289,7 @@ Código: `destrava/agents/supervisor.py`. Prompt: `destrava/prompts/supervisor.p
 | `confirmar_consulta(confirmado, valores=None)` | Idem | Cartão da consulta (só com `confirmar_visualizacao = True`, ligado no chat web) |
 | `_confirmar_operacao_evento(confirmado, valores=None)` | Idem | Cartão de edição (com `valores`) ou exclusão |
 | `preparar_agendamento(prazo, tarefas)` | Prazo `AAAA-MM-DD` e tarefas do Planejador | `POST /projetos/agendar` |
+| `confirmar_autorizacao_dia_inteiro(autorizado, dias=None)` | `bool` e datas liberadas | `POST /projetos/agendar/autorizar-dia-inteiro` |
 | `confirmar_agendamento(confirmado)` | `bool` | `POST /projetos/agendar/confirmar` |
 | `interpretar_prazo(texto)` | Texto | Devolve `date` ou `None` (`core/prazo.py`, sem LLM) |
 | `receber_planejamento(prazo, tarefas)`, `consultar_periodos_projeto(prazo, tarefas)` | Como `preparar_agendamento` | Passos internos do agendamento |

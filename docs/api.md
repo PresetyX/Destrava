@@ -25,6 +25,8 @@ O frontend só fala com esta API. Erros de validação voltam como `422`; as rot
 | `POST /chat/confirmar` | Clique em Confirmar/Cancelar do cartão (ou Sim/Não). Entrada: `{"confirmado": true ou false, "valores"?: {"inicio": "2026-12-03T14:00", "fim": "2026-12-03T15:00"}}` (dia e horário corrigidos no cartão, no fuso do projeto). Saída: NDJSON; o cartão chega como `{"tipo": "pedir_formulario", "formulario": {...}}` em visualizar, criar, editar e excluir (antes de editar ou excluir, vem um cartão `{"acao": "buscar", "operacao", "titulo", "data", "hora"}` para confirmar qual evento procurar, respondido com `"valores": {"data": "2026-12-03", "hora": "10:45" ou ""}`; na edição, `inicio`/`fim` só quando o horário muda; em criar/editar, `sobreposicoes` lista os eventos que já ocupam parte do horário, sem impedir a confirmação). No chat web, texto digitado não confirma |
 | `POST /chat/reiniciar` | Zera as confirmações pendentes (nova conversa) |
 | `POST /projetos/agendar` | `{prazo, tarefas}`: classifica o prazo e devolve a prévia, sem criar nada |
+| `POST /projetos/agendar/autorizar-dia-inteiro` | `{confirmado, dias?}`: responde à pergunta dos dias ocupados o dia inteiro (status `autorizacao_dia_inteiro`). `dias` são as datas `AAAA-MM-DD` liberadas (sem a lista, todas). Devolve a prévia; se a escolha mudar a classificação do prazo, vem `prazo_alterado: true` e `classificacao_original` |
+| `POST /projetos/agendar/simular-dia-inteiro` | `{dias}`: classificação do prazo liberando só esses dias (o cartão chama a cada clique). Não responde à pergunta nem cria nada |
 | `POST /projetos/agendar/confirmar` | `{confirmado}`: cria os eventos da prévia (ou cancela) |
 
 Linhas do NDJSON de `/chat/stream`:

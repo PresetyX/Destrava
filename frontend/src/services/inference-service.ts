@@ -1,4 +1,5 @@
 import type {
+  AllDayRequest,
   CalendarAction,
   CalendarActionType,
   ConfirmationForm,
@@ -49,6 +50,8 @@ export type InferenceChunk =
   | { type: "fixed_blocks_request"; request: FixedBlocksRequest }
   /** The Supervisor shows an editable card (period, day, time) with Confirmar and Cancelar. */
   | { type: "confirmation_form"; form: ConfirmationForm }
+  /** The plan meets busy all-day days: show the day picker (answered with answerAllDay). */
+  | { type: "all_day_request"; request: AllDayRequest }
   /** Suggested answers (onboarding): buttons that send the text, typing still works. */
   | { type: "quick_replies"; options: string[] }
   /** The open question can be left: show the "Parar" button (it sends "parar"). */
@@ -74,13 +77,17 @@ type StreamLineDto =
   | { tipo: "acao_agenda"; acao: CalendarActionType; evento: EventDto }
   | { tipo: "sugerir_painel_manual" }
   | { tipo: "pedir_projeto" }
-  | { tipo: "pedir_confirmacao" }
+  | { tipo: "pedir_confirmacao"; rotulos?: { sim: string; nao: string } }
   | { tipo: "pedir_formulario"; formulario: ConfirmationForm }
   | { tipo: "fim_conversa" };
 
 function toChunk(line: Exclude<StreamLineDto, { tipo: "pedir_projeto" }>): InferenceChunk {
   if (line.tipo === "fim_conversa") return { type: "conversation_end" };
-  if (line.tipo === "pedir_confirmacao") return { type: "confirmation_request" };
+  if (line.tipo === "pedir_confirmacao") {
+    return line.rotulos
+      ? { type: "confirmation_request", labels: { yes: line.rotulos.sim, no: line.rotulos.nao } }
+      : { type: "confirmation_request" };
+  }
   if (line.tipo === "pedir_formulario") return { type: "confirmation_form", form: line.formulario };
   if (line.tipo === "token") return { type: "token", value: line.valor };
   if (line.tipo === "status") return { type: "status", value: line.valor };

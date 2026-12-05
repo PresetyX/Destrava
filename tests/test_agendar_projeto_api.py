@@ -23,8 +23,8 @@ class VisualizadorFalso:
     def __init__(self, livres):
         self.livres = livres
 
-    def executar_json(self, pedido):
-        return {"status": "sucesso", "dados": {"livres": self.livres, "total_minutos_livres": 0}}
+    def executar_json(self, pedido, incluir_ocupados=False):
+        return {"status": "sucesso", "dados": {"livres": self.livres, "total_minutos_livres": 0, "ocupados":[]}}
 
 
 class CriadorFalso:

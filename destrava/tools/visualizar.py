@@ -66,6 +66,7 @@ def converter_evento_google(evento: dict) -> dict | None:
         "inicio": inicio,
         "fim": fim,
         "tipo": tipo,
+        "transparencia": evento.get("transparency", "opaque"),
     }
 
 

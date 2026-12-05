@@ -10,6 +10,8 @@ Contrato (frontend/src/services/inference-service.ts):
         {"tipo": "pedir_projeto"}                     pedido de plano: a próxima mensagem vai ao Planejador
         {"tipo": "fim_conversa"}                      pedido concluído: a próxima mensagem abre outra conversa
         {"tipo": "pedir_confirmacao"}                 mostrar os botões Sim e Não
+            (com "rotulos": {"sim", "nao"} os botões usam esses textos, ex.: evento
+            em um dia ocupado o dia inteiro: "Agendar mesmo assim" / "Cancelar")
         {"tipo": "pedir_formulario", "formulario": {...}}
                                                       cartão de confirmação editável (no lugar de Sim e Não)
 
@@ -252,7 +254,11 @@ def _linhas_da_resposta(resposta: dict) -> Iterator[str]:
     if formulario is not None:
         yield _linha({"tipo": "pedir_formulario", "formulario": formulario})
     elif pede_confirmacao:
-        yield _linha({"tipo": "pedir_confirmacao"})
+        linha = {"tipo": "pedir_confirmacao"}
+        if resposta.get("permissao_dia_inteiro") is True:
+            # Evento num dia ocupado o dia inteiro: os botões dizem o que vai acontecer.
+            linha["rotulos"] = {"sim": "Agendar mesmo assim", "nao": "Cancelar"}
+        yield _linha(linha)
 
     # O pedido chegou ao fim: o frontend encerra a conversa e a próxima mensagem
     # começa outra (o Supervisor não tem memória, então não há o que continuar).
@@ -385,6 +391,9 @@ def zerar_supervisor(supervisor: AgenteSupervisor) -> None:
     supervisor.operacao_pendente = None
     supervisor.consulta_pendente = None
     supervisor.busca_pendente = None
+    supervisor.autorizacao_dia_inteiro_pendente = None
+    supervisor.dias_inteiros_autorizados = []
+    supervisor.dias_inteiros_do_evento = []
 
 
 @router.post("/chat/reiniciar", status_code=204)

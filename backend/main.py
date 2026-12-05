@@ -234,6 +234,65 @@ def agendar_projeto(
         supervisor.evento_pendente = None
         return supervisor.preparar_agendamento(corpo.prazo, corpo.tarefas)
 
+def _validar_datas(dias: list[str] | None) -> list[str] | None:
+    """Datas AAAA-MM-DD dos dias ocupados o dia inteiro escolhidos no cartão."""
+    for dia in dias or []:
+        try:
+            if date.fromisoformat(dia).isoformat() != dia:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("Informe os dias no formato AAAA-MM-DD.") from None
+    return dias
+
+
+class AutorizarDiaInteiroRequest(BaseModel):
+    """Dias marcados como ocupados o dia inteiro que podem receber etapas.
+
+    confirmado=False respeita todos. confirmado=True libera os dias de ``dias``
+    (AAAA-MM-DD) ou, sem a lista, todos eles.
+    """
+    confirmado: bool
+    dias: list[str] | None = Field(default=None, max_length=366)
+
+    @field_validator("dias")
+    @classmethod
+    def validar_dias(cls, dias: list[str] | None) -> list[str] | None:
+        return _validar_datas(dias)
+
+
+@app.post("/projetos/agendar/autorizar-dia-inteiro")
+def autorizar_dia_inteiro(
+    corpo: AutorizarDiaInteiroRequest,
+    request: Request,
+) -> dict:
+
+    supervisor: AgenteSupervisor = request.app.state.supervisor
+
+    with _LOCK_AGENDAMENTO:
+        return supervisor.confirmar_autorizacao_dia_inteiro(
+            corpo.confirmado, corpo.dias
+        )
+
+
+class SimularDiaInteiroRequest(BaseModel):
+    dias: list[str] = Field(max_length=366)
+
+    @field_validator("dias")
+    @classmethod
+    def validar_dias(cls, dias: list[str]) -> list[str]:
+        return _validar_datas(dias)
+
+
+@app.post("/projetos/agendar/simular-dia-inteiro")
+def simular_dia_inteiro(
+    corpo: SimularDiaInteiroRequest,
+    request: Request,
+) -> dict:
+    """Prazo liberando só os dias marcados no cartão (não responde à pergunta)."""
+    supervisor: AgenteSupervisor = request.app.state.supervisor
+    with _LOCK_AGENDAMENTO:
+        return supervisor.simular_dias_inteiros(corpo.dias)
+
 
 @app.post("/projetos/agendar/confirmar")
 def confirmar_agendamento(

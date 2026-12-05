@@ -6,7 +6,9 @@ import { DEFAULT_MODEL_ID } from "@/lib/models";
 import type { ChatMessage, ConfirmationValues, FixedBlock, ModelId, ProjectTask } from "@/lib/types";
 import { ApiError, isAbortError, request } from "@/services/http";
 import {
+  answerAllDayAuthorization,
   cancelDeadlineRequest,
+  describeAllDayChoice,
   pendingPlan,
   planWithDeadline,
   replacePendingTask,
@@ -51,6 +53,8 @@ interface ChatState {
   answerFixedBlocks: (messageId: string, blocks: FixedBlock[] | null) => Promise<void>;
   /** "Cancelar" on the deadline form: the project is not planned and the chat is free again. */
   cancelDeadline: (messageId: string) => Promise<void>;
+  /** The days released on the busy-day picker of a plan ([] = none). */
+  answerAllDay: (messageId: string, days: string[]) => Promise<void>;
   /** The user edited "Depende de" on a plan card that still waits for Sim or Não. */
   setTaskDependencies: (messageId: string, step: number, dependsOn: number[]) => void;
   /**
@@ -155,6 +159,9 @@ export const useChatStore = create<ChatState>()(
               patchMessage(reply.id, () => ({ fixedBlocks: { ...chunk.request, status: "pending" } }));
             } else if (chunk.type === "confirmation_form") {
               patchMessage(reply.id, () => ({ confirmation: "pending", confirmationForm: chunk.form }));
+            } else if (chunk.type === "all_day_request") {
+              // Answered on the day picker; "pending" also blocks typing meanwhile.
+              patchMessage(reply.id, () => ({ confirmation: "pending", allDayRequest: chunk.request }));
             } else if (chunk.type === "quick_replies") {
               patchMessage(reply.id, () => ({ quickReplies: chunk.options }));
             } else if (chunk.type === "start_tutorial") {
@@ -304,6 +311,17 @@ export const useChatStore = create<ChatState>()(
             deadlineRequest: { ...message.deadlineRequest!, status: "cancelled" },
           }));
           await exchange("Cancelar", () => cancelDeadlineRequest(form.id));
+        },
+
+        async answerAllDay(messageId, days) {
+          const question = get().messages.find((message) => message.id === messageId);
+          if (get().isGenerating || question?.confirmation !== "pending" || !question.allDayRequest) return;
+
+          patchMessage(messageId, () => ({ confirmation: "answered", allDayChoice: days }));
+          const delivered = await exchange(describeAllDayChoice(days), (_history, _modelId, signal) =>
+            answerAllDayAuthorization(days, signal),
+          );
+          if (!delivered) patchMessage(messageId, () => ({ confirmation: "pending", allDayChoice: undefined }));
         },
 
         setTaskDependencies(messageId, step, dependsOn) {

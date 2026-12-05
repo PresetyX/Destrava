@@ -9,7 +9,7 @@
  *   POST /projetos/agendar/confirmar -> creates the previewed events.
  *   POST /projetos/etapas/replanejar -> a new version of one step, from the user's comment.
  */
-import { type ModelId, type ProjectPlan, type ProjectTask, taskDependencies } from "@/lib/types";
+import { type DeadlineClass, type ModelId, type ProjectPlan, type ProjectTask, taskDependencies } from "@/lib/types";
 import type { EventDto } from "./contracts";
 import { ApiError, request } from "./http";
 
@@ -155,7 +155,7 @@ export const projectService = {
   },
 };
 
-export type DeadlineClass = "tranquilo" | "corrido" | "impossivel";
+export type { DeadlineClass } from "@/lib/types";
 
 export interface ScheduleSlotDto {
   titulo: string;
@@ -165,17 +165,44 @@ export interface ScheduleSlotDto {
   story_points?: number;
 }
 
+/** One busy all-day date (POST /projetos/agendar, status "autorizacao_dia_inteiro"). */
+export interface BusyDayDto {
+  data: string;
+  dia_semana: string;
+  eventos: string[];
+}
+
 export interface SchedulePreviewDto {
-  status: "confirmacao" | "erro" | "esclarecimento";
+  status: "confirmacao" | "erro" | "esclarecimento" | "autorizacao_dia_inteiro";
   mensagem: string;
   classificacao?: DeadlineClass;
-  dados?: { classificacao?: DeadlineClass; eventos?: ScheduleSlotDto[] };
+  /** The released days changed the deadline class: the user must review the preview. */
+  prazo_alterado?: boolean;
+  classificacao_original?: DeadlineClass;
+  dados?: {
+    classificacao?: DeadlineClass;
+    eventos?: ScheduleSlotDto[];
+    classificacao_original?: DeadlineClass;
+    classificacao_alternativa?: DeadlineClass;
+    dias?: BusyDayDto[];
+    dias_ocupados?: ScheduleSlotDto[];
+    /** Dates (YYYY-MM-DD) the user released for the steps. */
+    dias_liberados?: string[];
+  };
 }
 
 export interface ScheduleResultDto {
   status: "sucesso" | "parcial" | "erro" | "cancelado";
   mensagem: string;
   dados?: { eventos_criados?: EventDto[] };
+}
+
+/** Deadline class releasing only some busy days (POST /projetos/agendar/simular-dia-inteiro). */
+export interface AllDaySimulationDto {
+  status: "sucesso" | "erro";
+  mensagem?: string;
+  classificacao?: DeadlineClass;
+  prazo_alterado?: boolean;
 }
 
 export const scheduleService = {
@@ -186,6 +213,22 @@ export const scheduleService = {
         prazo: plan.deadline,
         tarefas: plan.tasks.map(toTaskDto),
       }),
+      signal,
+    });
+  },
+  /** Releases the chosen busy all-day dates (YYYY-MM-DD) for the steps; [] keeps them all free. */
+  authorizeAllDay(days: string[], signal?: AbortSignal): Promise<SchedulePreviewDto> {
+    return request<SchedulePreviewDto>("/projetos/agendar/autorizar-dia-inteiro", {
+      method: "POST",
+      body: JSON.stringify({ confirmado: days.length > 0, dias: days }),
+      signal,
+    });
+  },
+  /** Deadline class with only `days` released; the busy-day question stays open. */
+  simulateAllDay(days: string[], signal?: AbortSignal): Promise<AllDaySimulationDto> {
+    return request<AllDaySimulationDto>("/projetos/agendar/simular-dia-inteiro", {
+      method: "POST",
+      body: JSON.stringify({ dias: days }),
       signal,
     });
   },

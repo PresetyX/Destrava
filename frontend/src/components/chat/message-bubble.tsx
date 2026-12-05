@@ -10,6 +10,7 @@ import { getModel } from "@/lib/models";
 import type { ChatMessage, ConfirmationLabels } from "@/lib/types";
 import { useChatStore } from "@/store/chat-store";
 import { useUiStore } from "@/store/ui-store";
+import { AllDayCard } from "./all-day-card";
 import { CalendarEventCard } from "./calendar-event-card";
 import { CalendarPlanCard } from "./calendar-plan-card";
 import { Markdown } from "./markdown";
@@ -62,6 +63,7 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
   // Only the latest message's form can be sent: once the user moves on, it is a record.
   const isLatest = useChatStore((state) => state.messages.at(-1)?.id === message.id);
   const planEditable = message.confirmation === "pending" && message.status === "done" && !isGenerating;
+  const answerAllDay = useChatStore((state) => state.answerAllDay);
 
   return (
     <motion.li
@@ -163,7 +165,18 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
           />
         )}
 
-        {message.confirmation === "pending" && !message.confirmationForm && message.status === "done" && (
+        {message.allDayRequest && message.status === "done" && (
+          <div className="mt-4">
+            <AllDayCard
+              request={message.allDayRequest}
+              choice={message.confirmation === "pending" ? undefined : (message.allDayChoice ?? [])}
+              disabled={isGenerating}
+              onAnswer={(days) => void answerAllDay(message.id, days)}
+            />
+          </div>
+        )}
+
+        {message.confirmation === "pending" && !message.confirmationForm && message.status === "done" && !message.allDayRequest && (
           <ConfirmationButtons messageId={message.id} labels={message.confirmationLabels} />
         )}
 

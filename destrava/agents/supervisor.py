@@ -16,13 +16,16 @@ from destrava.tools.visualizar import AgenteVisualizar
 from destrava.core import config, horarios_fixos
 from destrava.core.intencao import classificar_confirmacao, consulta_agenda, pede_projeto
 from destrava.core.llm_client import ErroLLM, extrair_json, perguntar
-from destrava.core.models import PedidoCriacao, PedidoVisualizacao
+from destrava.core.models import Bloco, PedidoCriacao, PedidoVisualizacao
 from destrava.core.horario import tem_numero_negativo
 from destrava.core.prazo import interpretar_prazo
 from destrava.core.dependencias import com_lista_de_dependencias, validar_dependencias
 from destrava.core.encaixe_pomodoro import encaixar_tarefas_pomodoro, SemEspacoPomodoro, calcular_deficit_minimo, periodo_acordado
 from destrava.prompts.supervisor import PROMPT_SUPERVISOR
-
+from destrava.core.agenda_engine import (
+    bloco_bloqueia,
+    calcular_livres_com_excecoes
+)
 
 class InterpretacaoSupervisor(BaseModel):
     acao: Literal["visualizar", "criar", "editar", "excluir", "planejar", "esclarecer", "fora_escopo"]
@@ -342,6 +345,80 @@ def _cartao_da_operacao(operacao: dict) -> dict:
     return cartao
 
 
+_NOME_DO_PRAZO = {"tranquilo": "TRANQUILO", "corrido": "CORRIDO", "impossivel": "IMPOSSÍVEL"}
+
+
+def _prazo_em_texto(classificacao) -> str:
+    return _NOME_DO_PRAZO.get(str(classificacao), str(classificacao).upper())
+
+
+_SIGLAS_DOS_DIAS = ("seg", "ter", "qua", "qui", "sex", "sáb", "dom")
+
+
+def _dias_inteiros_por_dia(blocos: list[dict]) -> list[dict]:
+    """Quebra cada evento de dia inteiro em pedaços de um dia (um por data).
+
+    Uma viagem de três dias vira três pedaços, e o usuário pode liberar só
+    alguns deles. Cada pedaço guarda o id do evento, que é o que
+    verificar_disponibilidade compara em ``dias_autorizados``.
+    """
+    pedacos = []
+    for bloco in blocos:
+        inicio = datetime.fromisoformat(str(bloco["inicio"])).astimezone(config.FUSO)
+        fim = datetime.fromisoformat(str(bloco["fim"])).astimezone(config.FUSO)
+        dia = inicio.date()
+        while datetime.combine(dia, time.min, tzinfo=config.FUSO) < fim:
+            comeco = max(inicio, datetime.combine(dia, time.min, tzinfo=config.FUSO))
+            termino = min(fim, datetime.combine(dia + timedelta(days=1), time.min, tzinfo=config.FUSO))
+            if comeco < termino:
+                pedacos.append({
+                    "id": bloco.get("id"),
+                    "titulo": bloco.get("titulo") or "Evento de dia inteiro",
+                    "inicio": comeco.isoformat(),
+                    "fim": termino.isoformat(),
+                    "data": dia.isoformat(),
+                })
+            dia += timedelta(days=1)
+    return pedacos
+
+
+def _resumo_dos_dias(pedacos: list[dict]) -> list[dict]:
+    """Um item por data ocupada, com os títulos dos eventos de dia inteiro."""
+    por_data: dict[str, list[str]] = {}
+    for pedaco in pedacos:
+        titulos = por_data.setdefault(pedaco["data"], [])
+        if pedaco["titulo"] not in titulos:
+            titulos.append(pedaco["titulo"])
+    return [
+        {
+            "data": data,
+            "dia_semana": _SIGLAS_DOS_DIAS[date.fromisoformat(data).weekday()],
+            "eventos": titulos,
+        }
+        for data, titulos in sorted(por_data.items())
+    ]
+
+
+def _texto_dos_dias(resumo: list[dict]) -> str:
+    """"**seg 08/12** (Viagem) e **ter 09/12** (Viagem)"."""
+    partes = [
+        f"**{dia['dia_semana']} {date.fromisoformat(dia['data']):%d/%m}** ({', '.join(dia['eventos'])})"
+        for dia in resumo
+    ]
+    if len(partes) == 1:
+        return partes[0]
+    return ", ".join(partes[:-1]) + " e " + partes[-1]
+
+
+def _aviso_dia_inteiro(resumo: list[dict]) -> str:
+    plural = len(resumo) > 1
+    return (
+        f"⚠️ {'Os dias' if plural else 'O dia'} {_texto_dos_dias(resumo)} "
+        f"{'estão marcados' if plural else 'está marcado'} como **ocupado o dia inteiro** "
+        "na sua agenda."
+    )
+
+
 class AgenteSupervisor:
     def __init__(
         self,
@@ -372,6 +449,41 @@ class AgenteSupervisor:
         # o cartão de confirmação (período, dia e hora editáveis). Fora dele
         # (CLI, testes), consulta e procura direto, como antes.
         self.confirmar_visualizacao = False
+        self.autorizacao_dia_inteiro_pendente = None
+        self.dias_inteiros_autorizados = []
+        # Dias inteiros que o usuário aceitou ocupar com o evento avulso pendente.
+        self.dias_inteiros_do_evento: list[dict] = []
+
+    def _dias_inteiros_no_periodo(
+        self, inicio: datetime, fim: datetime, ignorar_id: str | None = None
+    ) -> list[dict]:
+        """Pedaços (um por dia) dos eventos de dia inteiro ocupados que cruzam o período.
+
+        Devolve [] se não houver nenhum ou se a agenda não puder ser consultada
+        (aí quem chamou segue o fluxo normal, só com o aviso de sobreposição).
+        """
+        try:
+            resposta = self.visualizador.executar_json(
+                {"inicio": inicio.isoformat(), "fim": fim.isoformat()},
+                incluir_ocupados=True,
+            )
+            ocupados = resposta["dados"]["ocupados"]
+            if resposta.get("status") != "sucesso" or not isinstance(ocupados, list):
+                return []
+            blocos = [
+                bloco for bloco in ocupados
+                if isinstance(bloco, dict)
+                and bloco.get("tipo") == "dia_inteiro"
+                and bloco_bloqueia(bloco["tipo"], bloco.get("transparencia"))
+                and not (ignorar_id and bloco.get("id") == ignorar_id)
+            ]
+            return [
+                pedaco for pedaco in _dias_inteiros_por_dia(blocos)
+                if datetime.fromisoformat(pedaco["inicio"]) < fim
+                and datetime.fromisoformat(pedaco["fim"]) > inicio
+            ]
+        except Exception:
+            return []
 
     def interpretar_prazo(self, texto: str) -> date | None:
         """Prazo de entrega escrito no pedido ("até amanhã", "tenho uma semana", "20/12")."""
@@ -482,7 +594,8 @@ class AgenteSupervisor:
         # 4. Solicita os horários livres.
         try:
             resposta = self.visualizador.executar_json(
-                pedido_visualizacao
+                pedido_visualizacao,
+                incluir_ocupados=True
             )
 
         except Exception as erro:
@@ -508,6 +621,47 @@ class AgenteSupervisor:
                 "acao": "visualizar",
                 "mensagem": "O Visualizar retornou dados inválidos."
             }
+        try:
+            if not isinstance(dados.get("ocupados"), list):
+                raise ValueError("Lista de eventos ocupados inválida.")
+
+            ocupados = [
+                Bloco(**evento)
+                for evento in dados["ocupados"]
+            ]
+
+            dias_ocupados = [
+                bloco
+                for bloco in ocupados
+                if bloco.tipo == "dia_inteiro"
+                and bloco_bloqueia(bloco.tipo, bloco.transparencia)
+            ]
+
+            ids_ignorados = {
+                bloco.id
+                for bloco in dias_ocupados
+                if bloco.id
+            }
+
+            livres_alternativos = dados["livres"]
+
+            if ids_ignorados:
+                livres_alternativos = [
+                    livre.model_dump(mode="json")
+                    for livre in calcular_livres_com_excecoes(
+                        ocupados,
+                        inicio,
+                        fim,
+                        ids_ignorados
+                    )
+                ]
+
+        except (ValueError, TypeError, KeyError) as erro:
+            return {
+                "status": "erro",
+                "acao": "visualizar",
+                "mensagem": f"Falha ao calcular disponibilidade: {erro}"
+            }
 
         # 5. Junta as tarefas e os períodos livres.
         return {
@@ -519,12 +673,23 @@ class AgenteSupervisor:
                 "prazo": prazo,
                 "tarefas": planejamento["dados"]["tarefas"],
                 "livres": dados["livres"],
-                "total_minutos_livres": dados["total_minutos_livres"]
+                "total_minutos_livres": dados["total_minutos_livres"],
+                "livres_alternativos": livres_alternativos,
+                # Para recalcular os livres quando o usuário libera só alguns dias.
+                "ocupados": [bloco.model_dump(mode="json") for bloco in ocupados],
+                "inicio": inicio.isoformat(),
+                "fim": fim.isoformat(),
+                "dias_ocupados": [
+                    bloco.model_dump(mode="json")
+                    for bloco in dias_ocupados
+                ]
             }
         }
     def preparar_agendamento(self, prazo: str, tarefas: list | None = None) -> dict:
         """Classifica o prazo e prepara a previa, sem criar eventos."""
         self.cronograma_pendente = None
+        self.autorizacao_dia_inteiro_pendente = None
+        self.dias_inteiros_autorizados = []
         if self.evento_pendente is not None:
             return {
                 "status": "erro", "acao": "planejar",
@@ -542,7 +707,94 @@ class AgenteSupervisor:
 
         tarefas = consulta["dados"]["tarefas"]
         livres = consulta["dados"]["livres"]
+        dias_ocupados = consulta["dados"].get("dias_ocupados", [])
+
         agora = datetime.now(config.FUSO)
+
+        resultado = self._classificar_cronograma(
+            tarefas, livres, agora
+        )
+
+        if dias_ocupados:
+            if "classificacao" not in resultado:
+                return resultado
+
+            resultado_alternativo = self._classificar_cronograma(
+                tarefas, consulta["dados"]["livres_alternativos"], agora
+            )
+            if "classificacao" not in resultado_alternativo:
+                return resultado_alternativo
+
+            pedacos = _dias_inteiros_por_dia(dias_ocupados)
+            self.autorizacao_dia_inteiro_pendente = {
+                "original": resultado,
+                "alternativo": resultado_alternativo,
+                "dias_ocupados": dias_ocupados,
+                "pedacos": pedacos,
+                "tarefas": tarefas,
+                "ocupados": consulta["dados"].get("ocupados", []),
+                "inicio": consulta["dados"].get("inicio"),
+                "fim": consulta["dados"].get("fim"),
+            }
+
+            return self._solicitar_autorizacao_dia_inteiro(
+                resultado,
+                resultado_alternativo,
+                dias_ocupados,
+                _resumo_dos_dias(pedacos),
+            )
+
+        if resultado["status"] == "confirmacao":
+            self.cronograma_pendente = resultado["dados"]["eventos"]
+
+        return resultado
+
+    def _solicitar_autorizacao_dia_inteiro(
+        self,
+        original: dict,
+        alternativo: dict,
+        dias_ocupados: list,
+        dias: list[dict] | None = None,
+    ) -> dict:
+        """Pergunta quais dias marcados como ocupados o dia inteiro podem receber etapas."""
+        dias = dias if dias is not None else _resumo_dos_dias(_dias_inteiros_por_dia(dias_ocupados))
+        classificacao_original = original["classificacao"]
+        classificacao_alternativa = alternativo["classificacao"]
+
+        mensagem = (
+            f"{_aviso_dia_inteiro(dias)} Por padrão, não coloco etapas nesses dias.\n\n"
+            f"- Respeitando {'esses dias' if len(dias) > 1 else 'esse dia'}: "
+            f"prazo **{_prazo_em_texto(classificacao_original)}**.\n"
+            f"- Liberando {'todos' if len(dias) > 1 else 'esse dia'}: "
+            f"prazo **{_prazo_em_texto(classificacao_alternativa)}**.\n\n"
+        )
+        if classificacao_original == classificacao_alternativa:
+            mensagem += "A classificação do prazo é a mesma nos dois casos.\n\n"
+        mensagem += (
+            "Escolha quais dias posso usar para as etapas."
+            if len(dias) > 1
+            else "Posso usar esse dia para as etapas?"
+        )
+
+        return {
+            "status": "autorizacao_dia_inteiro",
+            "acao": "planejar",
+            "mensagem": mensagem,
+            "dados": {
+                "classificacao_original": classificacao_original,
+                "classificacao_alternativa": classificacao_alternativa,
+                "dias": dias,
+                "dias_ocupados": dias_ocupados,
+            },
+        }
+
+    def _classificar_cronograma(
+        self,
+        tarefas: list,
+        livres: list,
+        agora: datetime
+    ) -> dict:
+        """Classifica o prazo com base nas tarefas e nos horários livres."""
 
         try:
             try:
@@ -582,7 +834,6 @@ class AgenteSupervisor:
         except (ValueError, KeyError, TypeError) as erro:
             return {"status": "erro", "acao": "planejar", "mensagem": str(erro)}
 
-        self.cronograma_pendente = eventos
         if classificacao == "tranquilo":
             mensagem = ("Prazo TRANQUILO: todas as tarefas cabem com Pomodoro "
                         "e com a reserva diaria de 2h. Confira a previa e "
@@ -602,6 +853,150 @@ class AgenteSupervisor:
                 "pomodoros": detalhes,
             },
         }
+    def confirmar_autorizacao_dia_inteiro(
+        self,
+        autorizado: bool,
+        dias: list[str] | None = None,
+    ) -> dict:
+        """Resposta à pergunta dos dias inteiros.
+
+        ``autorizado=False`` respeita todos os dias. ``autorizado=True`` libera os
+        dias de ``dias`` (datas AAAA-MM-DD) ou, sem a lista, todos eles. Se a
+        escolha mudar a classificação do prazo, a prévia vem com
+        ``prazo_alterado`` e uma mensagem pedindo para o usuário revisar.
+        """
+        pendencia = self.autorizacao_dia_inteiro_pendente
+
+        if pendencia is None:
+            return {
+                "status": "erro",
+                "acao": "planejar",
+                "mensagem": "Não existe autorização pendente."
+            }
+
+        if not isinstance(autorizado, bool):
+            return {
+                "status": "erro",
+                "acao": "planejar",
+                "mensagem": "Informe sim ou não."
+            }
+
+        pedacos = pendencia.get("pedacos") or _dias_inteiros_por_dia(pendencia["dias_ocupados"])
+        datas_ocupadas = {pedaco["data"] for pedaco in pedacos}
+        if not autorizado:
+            liberadas: set[str] = set()
+        elif dias is None:
+            liberadas = datas_ocupadas
+        else:
+            liberadas = set(dias)
+            if not liberadas <= datas_ocupadas:
+                # A pergunta continua aberta: o usuário pode escolher de novo.
+                return {
+                    "status": "erro",
+                    "acao": "planejar",
+                    "mensagem": "Escolha apenas dias que estão marcados como ocupados."
+                }
+
+        self.autorizacao_dia_inteiro_pendente = None
+        self.dias_inteiros_autorizados = []
+
+        original = pendencia["original"]
+        if not liberadas:
+            resultado = original
+        elif liberadas == datas_ocupadas:
+            resultado = pendencia["alternativo"]
+        else:
+            resultado = self._classificar_cronograma(
+                pendencia["tarefas"],
+                self._livres_liberando(pendencia, liberadas),
+                datetime.now(config.FUSO),
+            )
+
+        if resultado["status"] == "confirmacao":
+            self.dias_inteiros_autorizados = [
+                pedaco for pedaco in pedacos
+                if pedaco["id"] and pedaco["data"] in liberadas
+            ]
+            self.cronograma_pendente = resultado["dados"]["eventos"]
+
+        resultado = {
+            **resultado,
+            "dados": {**(resultado.get("dados") or {}), "dias_liberados": sorted(liberadas)},
+        }
+        classificacao = resultado.get("classificacao")
+        classificacao_original = original.get("classificacao")
+        if liberadas and classificacao and classificacao != classificacao_original:
+            liberados = [dia for dia in _resumo_dos_dias(pedacos) if dia["data"] in liberadas]
+            resultado["prazo_alterado"] = True
+            resultado["classificacao_original"] = classificacao_original
+            resultado["mensagem"] = (
+                f"⚠️ **O prazo mudou.** Liberando {_texto_dos_dias(liberados)}, ele passa de "
+                f"**{_prazo_em_texto(classificacao_original)}** para **{_prazo_em_texto(classificacao)}**. "
+                "Revise as etapas abaixo e confirme só se tiver certeza de que quer "
+                "trabalhar nesses dias.\n\n" + resultado["mensagem"]
+            )
+        return resultado
+
+    def simular_dias_inteiros(self, dias: list[str]) -> dict:
+        """Classificação do prazo liberando só ``dias``, sem responder à pergunta.
+
+        É o que o cartão mostra a cada clique. Nada muda no Supervisor: a
+        pergunta continua aberta e nenhum cronograma fica pendente.
+        """
+        pendencia = self.autorizacao_dia_inteiro_pendente
+        if pendencia is None:
+            return {"status": "erro", "acao": "planejar", "mensagem": "Não existe autorização pendente."}
+
+        pedacos = pendencia.get("pedacos") or _dias_inteiros_por_dia(pendencia["dias_ocupados"])
+        datas_ocupadas = {pedaco["data"] for pedaco in pedacos}
+        liberadas = set(dias)
+        if not liberadas <= datas_ocupadas:
+            return {"status": "erro", "acao": "planejar",
+                    "mensagem": "Escolha apenas dias que estão marcados como ocupados."}
+
+        if not liberadas:
+            classificacao = pendencia["original"].get("classificacao")
+        elif liberadas == datas_ocupadas:
+            classificacao = pendencia["alternativo"].get("classificacao")
+        else:
+            # Cada combinação é calculada uma vez por pergunta.
+            simuladas = pendencia.setdefault("simuladas", {})
+            chave = ",".join(sorted(liberadas))
+            if chave not in simuladas:
+                resultado = self._classificar_cronograma(
+                    pendencia["tarefas"],
+                    self._livres_liberando(pendencia, liberadas),
+                    datetime.now(config.FUSO),
+                )
+                simuladas[chave] = resultado.get("classificacao")
+            classificacao = simuladas[chave]
+
+        if classificacao is None:
+            return {"status": "erro", "acao": "planejar", "mensagem": "Não consegui calcular o prazo."}
+        return {
+            "status": "sucesso", "acao": "planejar",
+            "classificacao": classificacao,
+            "prazo_alterado": classificacao != pendencia["original"].get("classificacao"),
+            "dias_liberados": sorted(liberadas),
+        }
+
+    def _livres_liberando(self, pendencia: dict, liberadas: set[str]) -> list[dict]:
+        """Horários livres do projeto com só os dias de ``liberadas`` desbloqueados."""
+        inicio = datetime.fromisoformat(pendencia["inicio"])
+        fim = datetime.fromisoformat(pendencia["fim"])
+        blocos = []
+        for bloco in pendencia["ocupados"]:
+            if bloco.get("tipo") != "dia_inteiro":
+                blocos.append(Bloco(**bloco))
+                continue
+            # O evento de dia inteiro continua ocupando os dias que não foram liberados.
+            for pedaco in _dias_inteiros_por_dia([bloco]):
+                if pedaco["data"] not in liberadas:
+                    blocos.append(Bloco(**{**bloco, "inicio": pedaco["inicio"], "fim": pedaco["fim"]}))
+        return [
+            livre.model_dump(mode="json")
+            for livre in calcular_livres_com_excecoes(blocos, inicio, fim, set())
+        ]
 
     def confirmar_agendamento(self, confirmado: bool) -> dict:
         """Cria o cronograma somente com confirmação explícita."""
@@ -611,13 +1006,21 @@ class AgenteSupervisor:
 
         # Apaga a pendência: outro 'sim' não pode repetir a criação.
         self.cronograma_pendente = None
+        dias_autorizados = self.dias_inteiros_autorizados
+
+        self.dias_inteiros_autorizados = []
+
+        opcoes = {}
+
+        if dias_autorizados:
+            opcoes["dias_autorizados"] = dias_autorizados
 
         if not confirmado:
             return {"status": "cancelado", "acao": "planejar", "mensagem": "Cancelado. Nenhum evento foi criado."}
 
         # Checa TODOS os horários antes de criar o primeiro evento.
         for evento in eventos:
-            if not self.verificar_disponibilidade(evento):
+            if not self.verificar_disponibilidade(evento, **opcoes):
                 return {
                     "status": "erro", "acao": "planejar",
                     "mensagem": f"O horário de '{evento['titulo']}' não está mais livre. Nenhum evento foi criado."
@@ -626,7 +1029,7 @@ class AgenteSupervisor:
         criados = []
         for evento in eventos:
             # Também verifica imediatamente antes de cada criação.
-            if not self.verificar_disponibilidade(evento):
+            if not self.verificar_disponibilidade(evento, **opcoes):
                 return {
                     "status": "parcial" if criados else "erro",
                     "acao": "planejar",
@@ -680,7 +1083,7 @@ class AgenteSupervisor:
             "dados": {"eventos_criados": criados}
         }
 
-    def verificar_disponibilidade(self, evento: dict) -> bool:
+    def verificar_disponibilidade(self, evento: dict, dias_autorizados: list[dict] | None = None) -> bool:
         """Só permite horários acordado que estejam inteiramente livres na agenda."""
         try:
             inicio = datetime.fromisoformat(evento["inicio"])
@@ -690,7 +1093,7 @@ class AgenteSupervisor:
             # O Visualizar filtra janelas menores que DURACAO_MINIMA_LIVRE.
             # Para uma parte curta, confira os ocupados do intervalo exato,
             # sem alterar a configuração de visualização nem forçar um gap.
-            if fim - inicio < config.DURACAO_MINIMA_LIVRE:
+            if dias_autorizados or fim - inicio < config.DURACAO_MINIMA_LIVRE:
                 resposta = self.visualizador.executar_json(
                     {"inicio": evento["inicio"], "fim": evento["fim"]},
                     incluir_ocupados=True,
@@ -701,12 +1104,36 @@ class AgenteSupervisor:
                 if not isinstance(ocupados, list):
                     return False
                 for bloco in ocupados:
-                    if bloco["tipo"] == "dia_inteiro" and not config.DIA_INTEIRO_BLOQUEIA:
+
+                    if not bloco_bloqueia(
+                        bloco["tipo"],
+                        bloco.get("transparencia")
+                    ):
                         continue
+
                     a = datetime.fromisoformat(bloco["inicio"])
                     b = datetime.fromisoformat(bloco["fim"])
+
                     if a < fim and b > inicio:
+
+                        if bloco["tipo"] == "dia_inteiro":
+
+                            autorizado = any(
+                                bloco["id"] == permitido["id"]
+                                and max(a, inicio) >= datetime.fromisoformat(
+                                    permitido["inicio"]
+                                )
+                                and min(b, fim) <= datetime.fromisoformat(
+                                    permitido["fim"]
+                                )
+                                for permitido in (dias_autorizados or [])
+                            )
+
+                            if autorizado:
+                                continue
+
                         return False
+
                 return True
             resposta = self.visualizador.executar_json({
                 "inicio": evento["inicio"], "fim": evento["fim"],
@@ -731,7 +1158,8 @@ class AgenteSupervisor:
         Horários fixos vêm com "fixo": True (não estão no Google Agenda).
 
         ``ignorar_id``: o próprio evento, na edição. Eventos de dia inteiro só
-        contam quando ``DIA_INTEIRO_BLOQUEIA`` está ligado.
+        contam quando ``DIA_INTEIRO_BLOQUEIA`` está ligado (o pedido de permissão
+        para dias ocupados o dia inteiro é feito à parte, por ``_dias_inteiros_no_periodo``).
         """
         try:
             resposta = self.visualizador.executar_json({"inicio": inicio, "fim": fim}, incluir_ocupados=True)
@@ -791,6 +1219,7 @@ class AgenteSupervisor:
         # Apaga a pendência antes de criar: um segundo "sim" não repete o evento.
         self.evento_pendente = None
         self.sobreposicoes_mostradas = []
+        self.dias_inteiros_do_evento = []
         if not confirmado:
             return {"status": "cancelado", "acao": "criar", "mensagem": "Agendamento cancelado. Nenhum evento foi criado."}
 
@@ -1125,6 +1554,17 @@ class AgenteSupervisor:
         if "inicio" in entrada:
             conflitos = self.sobreposicoes(entrada["inicio"], entrada["fim"], ignorar_id=evento["id"])
             self.operacao_pendente["sobreposicoes"] = conflitos or []
+        dias_inteiros: list[dict] = []
+        if acao == "editar" and ({"inicio", "fim"} & set(alteracoes or {})):
+            # O novo horário cai num dia marcado como ocupado o dia inteiro? Pede permissão.
+            try:
+                novo_inicio = datetime.fromisoformat(entrada.get("inicio") or evento["inicio"])
+                novo_fim = datetime.fromisoformat(entrada.get("fim") or evento["fim"])
+            except (TypeError, ValueError):
+                novo_inicio = novo_fim = None
+            if novo_inicio and novo_fim and novo_inicio < novo_fim:
+                dias_inteiros = self._dias_inteiros_no_periodo(novo_inicio, novo_fim, ignorar_id=evento["id"])
+            self.operacao_pendente["dias_inteiros"] = dias_inteiros
         inicio = datetime.fromisoformat(evento["inicio"])
         fim = datetime.fromisoformat(evento["fim"])
         quando = f"{inicio:%d/%m/%Y}, às {inicio:%H:%M}"
@@ -1147,6 +1587,15 @@ class AgenteSupervisor:
             )
             if self.operacao_pendente["sobreposicoes"]:
                 mensagem = f"{_texto_sobreposicoes(self.operacao_pendente['sobreposicoes'])} {mensagem}"
+            if dias_inteiros:
+                resumo = _resumo_dos_dias(dias_inteiros)
+                mensagem = (
+                    f"{_aviso_dia_inteiro(resumo)}\n\n"
+                    f"Quer mover '{evento['titulo']}' para esse horário **mesmo assim**? "
+                    f"Alterações: {'; '.join(descricao)}. Responda 'sim' ou 'não'."
+                )
+                return {"status": "confirmacao", "acao": acao, "mensagem": mensagem,
+                        "permissao_dia_inteiro": True, "dias_ocupados": resumo}
         return {"status": "confirmacao", "acao": acao, "mensagem": mensagem,
                 "formulario": _cartao_da_operacao(self.operacao_pendente)}
 
@@ -1372,6 +1821,21 @@ class AgenteSupervisor:
             # Sobreposição não impede: o cartão avisa e a pessoa decide se agenda mesmo assim.
             self.evento_pendente = evento
             self.sobreposicoes_mostradas = conflitos
+            self.dias_inteiros_do_evento = self._dias_inteiros_no_periodo(inicio, fim)
+            if self.dias_inteiros_do_evento:
+                # Dia ocupado o dia inteiro: pede permissão com os botões "Agendar mesmo assim"
+                # e "Cancelar" (no lugar do cartão editável).
+                resumo = _resumo_dos_dias(self.dias_inteiros_do_evento)
+                mensagem = (
+                    f"{_aviso_dia_inteiro(resumo)}\n\n"
+                    f"Quer agendar **{evento['titulo']}** no dia {inicio:%d/%m/%Y}, "
+                    f"das {inicio:%H:%M} às {fim:%H:%M}, **mesmo assim**? "
+                    "Responda 'sim' ou 'não'."
+                )
+                if conflitos:
+                    mensagem = f"{_texto_sobreposicoes(conflitos)} {mensagem}"
+                return {"status": "confirmacao", "acao": "criar", "permissao_dia_inteiro": True,
+                        "dias_ocupados": resumo, "mensagem": mensagem}
             return self._pedir_criacao(evento, sobreposicoes=conflitos)
 
         if interpretacao.acao in ("editar", "excluir"):
