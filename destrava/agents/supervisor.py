@@ -1018,6 +1018,18 @@ class AgenteSupervisor:
         if not confirmado:
             return {"status": "cancelado", "acao": "planejar", "mensagem": "Cancelado. Nenhum evento foi criado."}
 
+        # Etapas de projeto nunca ocupam um horário fixo (o perfil pode ter mudado
+        # depois da prévia): nesse caso nada é criado.
+        for evento in eventos:
+            fixos = horarios_fixos.sobrepostos(datetime.fromisoformat(evento["inicio"]),
+                                               datetime.fromisoformat(evento["fim"]))
+            if fixos:
+                return {
+                    "status": "erro", "acao": "planejar",
+                    "mensagem": (f"O horário de '{evento['titulo']}' cai no seu horário fixo "
+                                 f"'{fixos[0]['titulo']}'. Nenhum evento foi criado. Peça o planejamento de novo."),
+                }
+
         # Checa TODOS os horários antes de criar o primeiro evento.
         for evento in eventos:
             if not self.verificar_disponibilidade(evento, **opcoes):

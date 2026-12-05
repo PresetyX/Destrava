@@ -9,8 +9,13 @@ config.HORARIOS_FIXOS. Cada bloco:
 antes do início vira o dia ("22:00" a "06:00": começa no dia marcado e termina
 no seguinte).
 
-O Supervisor trata um horário fixo como sobreposição: avisa no cartão de agendar
-ou editar e a pessoa decide se marca mesmo assim.
+Evento avulso (texto livre): o Supervisor trata um horário fixo como
+sobreposição. Avisa no cartão de agendar ou editar e a pessoa decide se marca
+mesmo assim.
+
+Planejamento de projeto: um horário fixo é ocupado. As etapas nunca são
+encaixadas nele (``descontar``), e o agendamento confirmado é recusado se uma
+etapa cair num deles (``sobrepostos``).
 """
 
 from datetime import date, datetime, time, timedelta
@@ -77,3 +82,32 @@ def sobrepostos(inicio: datetime, fim: datetime, blocos: list[dict[str, Any]] | 
                                     "inicio": a.isoformat(), "fim": b.isoformat(), "fixo": True})
         dia += timedelta(days=1)
     return sorted(encontrados, key=lambda ocorrencia: ocorrencia["inicio"])
+
+
+def descontar(janelas: list[list[datetime]], blocos: list[dict[str, Any]] | None = None) -> list[list[datetime]]:
+    """Tira das janelas livres [inicio, fim] as ocorrências dos horários fixos.
+
+    Usado no planejamento: as etapas de um projeto não vão para um horário fixo.
+    Uma janela cortada no meio vira duas.
+    """
+    blocos = config.HORARIOS_FIXOS if blocos is None else blocos
+    if not blocos or not janelas:
+        return [list(janela) for janela in janelas]
+    resultado = []
+    for inicio, fim in janelas:
+        pedacos = [[inicio, fim]]
+        for ocupado in sobrepostos(inicio, fim, blocos):
+            a = datetime.fromisoformat(ocupado["inicio"])
+            b = datetime.fromisoformat(ocupado["fim"])
+            novos = []
+            for x, y in pedacos:
+                if b <= x or a >= y:
+                    novos.append([x, y])
+                    continue
+                if x < a:
+                    novos.append([x, a])
+                if b < y:
+                    novos.append([b, y])
+            pedacos = novos
+        resultado.extend(pedacos)
+    return resultado

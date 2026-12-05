@@ -160,3 +160,49 @@ def test_sem_sobreposicao_com_horario_fixo_nao_avisa(monkeypatch):
     linhas = _linhas(cliente.post("/chat/stream", json={"mensagens": [{"papel": "usuario", "conteudo": "x"}]}))
 
     assert next(l["formulario"] for l in linhas if l["tipo"] == "pedir_formulario")["sobreposicoes"] == []
+
+
+# --- Planejamento: horário fixo é ocupado, sem pedir permissão -------------
+
+def test_descontar_corta_a_janela_no_horario_fixo():
+    janela = [[SEGUNDA.replace(hour=14), SEGUNDA.replace(hour=23)]]
+    assert horarios_fixos.descontar(janela, [AULA]) == [
+        [SEGUNDA.replace(hour=14), SEGUNDA.replace(hour=19)],
+        [SEGUNDA.replace(hour=22, minute=30), SEGUNDA.replace(hour=23)],
+    ]
+    # Terça não tem aula: a janela fica inteira.
+    terca = [[SEGUNDA.replace(hour=14) + timedelta(days=1), SEGUNDA.replace(hour=23) + timedelta(days=1)]]
+    assert horarios_fixos.descontar(terca, [AULA]) == terca
+
+
+def test_planejamento_nao_encaixa_etapa_em_horario_fixo(monkeypatch):
+    from destrava.core.encaixe_pomodoro import encaixar_tarefas_pomodoro
+
+    monkeypatch.setattr(config, "HORARIO_ACORDAR", datetime.min.time().replace(hour=7))
+    monkeypatch.setattr(config, "HORARIO_DORMIR", datetime.min.time().replace(hour=23, minute=59))
+    livres = [{"inicio": SEGUNDA.replace(hour=8).isoformat(), "fim": SEGUNDA.replace(hour=23, minute=59).isoformat()}]
+    tarefas = [{"etapa": 1, "titulo": "Protótipo", "story_points": 1, "dependencias": []}]
+
+    sem_fixo, _ = encaixar_tarefas_pomodoro(tarefas, livres, agora=SEGUNDA, usar_pomodoro=False)
+    assert datetime.fromisoformat(sem_fixo[0]["inicio"]) == SEGUNDA.replace(hour=8)
+
+    config.HORARIOS_FIXOS = [{"nome": "Trabalho", "dias": [0], "inicio": "08:00", "fim": "12:00"}]
+    com_fixo, _ = encaixar_tarefas_pomodoro(tarefas, livres, agora=SEGUNDA, usar_pomodoro=False)
+    assert com_fixo and datetime.fromisoformat(com_fixo[0]["inicio"]) >= SEGUNDA.replace(hour=12)
+    for evento in com_fixo:
+        assert horarios_fixos.sobrepostos(datetime.fromisoformat(evento["inicio"]),
+                                          datetime.fromisoformat(evento["fim"])) == []
+
+
+def test_confirmar_cronograma_em_horario_fixo_nao_cria_nada():
+    config.HORARIOS_FIXOS = [AULA]
+    criador = MagicMock()
+    supervisor = AgenteSupervisor(visualizador=MagicMock(), criador=criador, consultar_llm=lambda _p: "{}")
+    supervisor.cronograma_pendente = [{"titulo": "[Destrava] Protótipo",
+                                      "inicio": SEGUNDA.replace(hour=20).isoformat(),
+                                      "fim": SEGUNDA.replace(hour=21).isoformat()}]
+
+    resposta = supervisor.confirmar_agendamento(True)
+
+    assert resposta["status"] == "erro" and "horário fixo 'Aula'" in resposta["mensagem"]
+    criador.executar_json.assert_not_called()

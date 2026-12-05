@@ -13,7 +13,7 @@ Regras:
 
 from collections import defaultdict
 from datetime import datetime, timedelta
-from destrava.core import config
+from destrava.core import config, horarios_fixos
 from destrava.core.dependencias import dependencias_da_tarefa
 from destrava.core.pomodoro import gerar_sessoes_pomodoro, minutos_de_trabalho
 
@@ -45,6 +45,9 @@ def periodo_acordado(dia) -> tuple[datetime, datetime]:
 def _janelas_acordadas(livres: list[dict], agora: datetime) -> list[list[datetime]]:
     """Clipa blocos a partir de agora e separa por dia, entre acordar e dormir.
 
+    Os horários fixos do perfil (config.HORARIOS_FIXOS) são descontados: o
+    planejamento nunca encaixa etapas neles.
+
     Depois do recorte, uma janela pode ficar menor que a "hora livre" da conta
     (config.DURACAO_MINIMA_LIVRE): ex.: livre das 14h às 15h, agora 14h40 e
     mínimo de 30 min. Essas sobras não contam como horário livre.
@@ -72,6 +75,8 @@ def _janelas_acordadas(livres: list[dict], agora: datetime) -> list[list[datetim
             unidas[-1][1] = max(unidas[-1][1], b)
         else:
             unidas.append([a, b])
+    # Horários fixos (aula, trabalho...) não recebem etapas de projeto.
+    unidas = horarios_fixos.descontar(unidas)
     minimo = config.DURACAO_MINIMA_LIVRE
     return [janela for janela in unidas if janela[1] - janela[0] >= minimo]
 
