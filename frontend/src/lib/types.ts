@@ -102,6 +102,31 @@ export interface ProjectPlan {
   tasks: ProjectTask[];
 }
 
+export type DeadlineClass = "tranquilo" | "corrido" | "impossivel";
+
+/** A day marked as busy all day on Google Calendar (trip, holiday...). */
+export interface BusyDay {
+  /** YYYY-MM-DD. */
+  date: string;
+  /** Titles of the all-day events on that day. */
+  events: string[];
+}
+
+/** The planner found all-day busy days before the deadline: the user picks which ones can take steps. */
+export interface AllDayRequest {
+  days: BusyDay[];
+  /** Deadline class keeping every busy day free of steps. */
+  respecting: DeadlineClass;
+  /** Deadline class using every busy day. */
+  releasingAll: DeadlineClass;
+}
+
+/** Texts of the yes/no buttons when "Sim" and "Não" would not say what happens. */
+export interface ConfirmationLabels {
+  yes: string;
+  no: string;
+}
+
 export type MessageRole = "user" | "assistant";
 export type MessageStatus = "streaming" | "done" | "error";
 
@@ -124,6 +149,12 @@ export interface ChatMessage {
   endsConversation?: boolean;
   /** A yes/no question asked in this turn: "pending" shows the Sim and Não buttons. */
   confirmation?: "pending" | "answered";
+  /** Custom texts for the yes/no buttons (default: Sim / Não). */
+  confirmationLabels?: ConfirmationLabels;
+  /** Busy all-day days to release for the plan; answered with the day picker, not Sim/Não. */
+  allDayRequest?: AllDayRequest;
+  /** Days the user released on the day picker ([] = none). */
+  allDayChoice?: string[];
   /** Suggested answers shown as buttons under the latest message; a click sends the text. */
   quickReplies?: string[];
   /** The question can be left without changing anything: shows the "Parar" button. */

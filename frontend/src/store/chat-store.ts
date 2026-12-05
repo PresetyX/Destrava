@@ -5,7 +5,12 @@ import { createId } from "@/lib/format";
 import { DEFAULT_MODEL_ID } from "@/lib/models";
 import type { ChatMessage, ModelId } from "@/lib/types";
 import { ApiError, isAbortError, request } from "@/services/http";
-import { resetProjectPlanner, updatePendingDependencies } from "@/services/project-planner";
+import {
+  answerAllDayAuthorization,
+  describeAllDayChoice,
+  resetProjectPlanner,
+  updatePendingDependencies,
+} from "@/services/project-planner";
 import {
   type InferenceChunk,
   type InferenceMessage,
@@ -29,6 +34,8 @@ interface ChatState {
   sendMessage: (text: string) => Promise<void>;
   /** A click on Sim or Não below the assistant message that asked the question. */
   answerConfirmation: (messageId: string, confirmed: boolean) => Promise<void>;
+  /** The days released on the busy-day picker of a plan ([] = none). */
+  answerAllDay: (messageId: string, days: string[]) => Promise<void>;
   /** The user edited "Depende de" on a plan card that still waits for Sim or Não. */
   setTaskDependencies: (messageId: string, step: number, dependsOn: number[]) => void;
   stopGenerating: () => void;
@@ -109,7 +116,10 @@ export const useChatStore = create<ChatState>()(
             } else if (chunk.type === "project_plan") {
               patchMessage(reply.id, () => ({ projectPlan: chunk.plan }));
             } else if (chunk.type === "confirmation_request") {
-              patchMessage(reply.id, () => ({ confirmation: "pending" }));
+              patchMessage(reply.id, () => ({ confirmation: "pending", confirmationLabels: chunk.labels }));
+            } else if (chunk.type === "all_day_request") {
+              // Answered on the day picker; "pending" also blocks typing meanwhile.
+              patchMessage(reply.id, () => ({ confirmation: "pending", allDayRequest: chunk.request }));
             } else if (chunk.type === "quick_replies") {
               patchMessage(reply.id, () => ({ quickReplies: chunk.options }));
             } else if (chunk.type === "stop_option") {
@@ -179,11 +189,24 @@ export const useChatStore = create<ChatState>()(
 
           // Marked before the request: a double click cannot answer twice.
           patchMessage(messageId, () => ({ confirmation: "answered" }));
-          const delivered = await exchange(confirmed ? "Sim" : "Não", (_history, _modelId, signal) =>
+          const labels = question.confirmationLabels;
+          const said = confirmed ? (labels?.yes ?? "Sim") : (labels?.no ?? "Não");
+          const delivered = await exchange(said, (_history, _modelId, signal) =>
             inferenceService.confirm(confirmed, signal),
           );
           // The request failed: bring the buttons back so the student can try again.
           if (!delivered) patchMessage(messageId, () => ({ confirmation: "pending" }));
+        },
+
+        async answerAllDay(messageId, days) {
+          const question = get().messages.find((message) => message.id === messageId);
+          if (get().isGenerating || question?.confirmation !== "pending" || !question.allDayRequest) return;
+
+          patchMessage(messageId, () => ({ confirmation: "answered", allDayChoice: days }));
+          const delivered = await exchange(describeAllDayChoice(days), (_history, _modelId, signal) =>
+            answerAllDayAuthorization(days, signal),
+          );
+          if (!delivered) patchMessage(messageId, () => ({ confirmation: "pending", allDayChoice: undefined }));
         },
 
         setTaskDependencies(messageId, step, dependsOn) {

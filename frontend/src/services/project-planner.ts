@@ -17,7 +17,7 @@ import {
   isProjectRequest,
   normalizeText as normalize,
 } from "@/lib/intent";
-import type { ModelId, ProjectPlan } from "@/lib/types";
+import type { AllDayRequest, ConfirmationLabels, ModelId, ProjectPlan } from "@/lib/types";
 import { toCalendarEvent } from "./contracts";
 import { ApiError } from "./http";
 import type { InferenceChunk } from "./inference-service";
@@ -34,7 +34,8 @@ let pendingSchedule: { plan: ProjectPlan; goal: string } | null = null;
 
 /** Preview of the calendar slots shown; waiting for the final "Sim" to create them. */
 let awaitingConfirm = false;
-let awaitingAllDayAuthorization = false;
+/** Busy all-day days shown on the day picker; waiting for the user's choice. */
+let awaitingAllDay: AllDayRequest | null = null;
 
 export function resetProjectPlanner(): void {
   pendingProject = null;
@@ -42,7 +43,8 @@ export function resetProjectPlanner(): void {
   pendingSchedule = null;
   if (awaitingConfirm) void scheduleService.confirm(false).catch(() => undefined);
   awaitingConfirm = false;
-  awaitingAllDayAuthorization = false; 
+  // The backend question is cleared by POST /chat/reiniciar (or by the next plan).
+  awaitingAllDay = null;
 }
 
 /** Called when the backend answers "não entendi" and asks for a project (NDJSON "pedir_projeto"). */
@@ -73,9 +75,47 @@ export function updatePendingDependencies(step: number, dependsOn: number[]): Pr
   return plan;
 }
 
-/** True while a plan or a calendar preview waits for Sim or Não. */
+/** True while a plan, the busy-day picker or a calendar preview waits for an answer. */
 export function awaitingProjectAnswer(): boolean {
-  return awaitingConfirm || pendingSchedule !== null;
+  return awaitingConfirm || pendingSchedule !== null || awaitingAllDay !== null;
+}
+
+const WEEKDAYS = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+
+/** "2026-12-08" -> "seg 08/12" (the date is a calendar day, read at noon to dodge time zones). */
+export function busyDayLabel(isoDate: string): string {
+  const day = new Date(`${isoDate}T12:00:00`);
+  return `${WEEKDAYS[day.getDay()]} ${String(day.getDate()).padStart(2, "0")}/${String(day.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/** What the user "said" by answering the day picker, shown as their message. */
+export function describeAllDayChoice(days: string[]): string {
+  if (days.length === 0) return "Não liberar nenhum dia";
+  const labels = [...days].sort().map(busyDayLabel);
+  const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(", ")} e ${labels.at(-1)}`;
+  return `Liberar ${list}`;
+}
+
+/** The day picker answer: the released dates ([] keeps every busy day free of steps). */
+export async function* answerAllDayAuthorization(
+  days: string[],
+  signal?: AbortSignal,
+): AsyncGenerator<InferenceChunk> {
+  const request = awaitingAllDay;
+  if (!request) return;
+  yield {
+    type: "status",
+    value: days.length > 0 ? "Recalculando o prazo com os dias liberados…" : "Montando a prévia sem usar esses dias…",
+  };
+  const preview = await scheduleService.authorizeAllDay(days, signal);
+  if (preview.status === "erro" && !preview.classificacao && !preview.dados?.classificacao) {
+    // The choice was refused (e.g. a day that is not busy): the question is still open.
+    yield { type: "token", value: preview.mensagem };
+    yield { type: "all_day_request", request };
+    return;
+  }
+  awaitingAllDay = null;
+  yield* showSchedulePreview(preview);
 }
 
 /** A click on Sim or Não for the pending plan or calendar preview. */
@@ -166,6 +206,11 @@ export async function* projectPlannerStream(
   modelId: ModelId,
   signal?: AbortSignal,
 ): AsyncGenerator<InferenceChunk> {
+  if (awaitingAllDay) {
+    yield { type: "token", value: "Escolha no cartão quais dias posso usar para as etapas." };
+    yield { type: "all_day_request", request: awaitingAllDay };
+    return;
+  }
   if (awaitingProjectAnswer()) {
     yield { type: "token", value: "Use os botões **Sim** ou **Não** para responder." };
     yield { type: "confirmation_request" };
@@ -260,21 +305,29 @@ async function* previewSchedule(
   yield* showSchedulePreview(preview);
 }
 
-function* showSchedulePreview(
-  preview: SchedulePreviewDto
-): Generator<InferenceChunk> {
-
+function* showSchedulePreview(preview: SchedulePreviewDto): Generator<InferenceChunk> {
   if (preview.status === "autorizacao_dia_inteiro") {
-
-    awaitingAllDayAuthorization = true;
-
+    const dados = preview.dados ?? {};
+    const days = (dados.dias ?? []).map((day) => ({ date: day.data, events: day.eventos }));
+    if (days.length === 0 || !dados.classificacao_original || !dados.classificacao_alternativa) {
+      yield { type: "token", value: preview.mensagem };
+      yield { type: "conversation_end" };
+      return;
+    }
+    awaitingAllDay = {
+      days,
+      respecting: dados.classificacao_original,
+      releasingAll: dados.classificacao_alternativa,
+    };
+    // The card shows the days and both deadline classes; the text only frames it.
     yield {
       type: "token",
-      value: preview.mensagem
+      value:
+        days.length === 1
+          ? "Antes do prazo há um dia marcado como **ocupado o dia inteiro** na sua agenda. Por padrão, não coloco etapas nele. Veja no cartão como fica o prazo e me diga se posso usar esse dia."
+          : `Antes do prazo há **${days.length} dias** marcados como **ocupado o dia inteiro** na sua agenda. Por padrão, não coloco etapas neles. Veja no cartão como fica o prazo e escolha quais dias posso usar.`,
     };
-
-    yield { type: "confirmation_request" };
-
+    yield { type: "all_day_request", request: awaitingAllDay };
     return;
   }
   const slots = preview.dados?.eventos ?? [];
@@ -289,21 +342,34 @@ function* showSchedulePreview(
   }
 
   awaitingConfirm = true;
+  const released = new Set(preview.dados?.dias_liberados ?? []);
   const lines = slots.map(
     (slot) =>
-      `- **${slot.titulo.replace(/^\[Destrava\]\s*/, "")}** · ${formatShortDate(slot.inicio)}, ${formatTimeRange(slot.inicio, slot.fim)}`,
+      `- **${slot.titulo.replace(/^\[Destrava\]\s*/, "")}** · ${formatShortDate(slot.inicio)}, ${formatTimeRange(slot.inicio, slot.fim)}` +
+      (released.has(slot.inicio.slice(0, 10)) ? " · ⚠️ *dia liberado*" : ""),
   );
+  const what = slots.length === 1 ? "este evento" : `estes ${slots.length} eventos`;
+  const changed = preview.prazo_alterado === true;
+  // The deadline changed because of the released days: ask the user to be sure.
+  const message = changed
+    ? `${preview.mensagem.replace(/\s*Confira a previa e responda 'sim' ou 'nao'\.?/i, "")}`
+    : `${heading}${preview.mensagem.replace(/\s*Confira a previa e responda 'sim' ou 'nao'\.?/i, "")}`;
   yield {
     type: "token",
     value: [
-      `${heading}${preview.mensagem.replace(/\s*Confira a previa e responda 'sim' ou 'nao'\.?/i, "")}`,
+      message,
       "",
       ...lines,
       "",
-      `Criar ${slots.length === 1 ? "este evento" : `estes ${slots.length} eventos`} na sua agenda?`,
+      changed
+        ? `**Tem certeza?** Criar ${what} na sua agenda, usando os dias liberados?`
+        : `Criar ${what} na sua agenda?`,
     ].join("\n"),
   };
-  yield { type: "confirmation_request" };
+  const labels: ConfirmationLabels | undefined = changed
+    ? { yes: "Tenho certeza, criar", no: "Cancelar" }
+    : undefined;
+  yield labels ? { type: "confirmation_request", labels } : { type: "confirmation_request" };
 }
 
 /** Creates (or drops) the previewed slots; each created event becomes a calendar card. */

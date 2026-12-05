@@ -7,9 +7,10 @@ import { LogoMark } from "@/components/ui/logo";
 import { memo } from "react";
 import { formatTime } from "@/lib/format";
 import { getModel } from "@/lib/models";
-import type { ChatMessage } from "@/lib/types";
+import type { ChatMessage, ConfirmationLabels } from "@/lib/types";
 import { useChatStore } from "@/store/chat-store";
 import { useUiStore } from "@/store/ui-store";
+import { AllDayCard } from "./all-day-card";
 import { CalendarEventCard } from "./calendar-event-card";
 import { CalendarPlanCard } from "./calendar-plan-card";
 import { Markdown } from "./markdown";
@@ -50,6 +51,7 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
   const openAgenda = useUiStore((state) => state.openAgenda);
   const isGenerating = useChatStore((state) => state.isGenerating);
   const setTaskDependencies = useChatStore((state) => state.setTaskDependencies);
+  const answerAllDay = useChatStore((state) => state.answerAllDay);
 
   return (
     <motion.li
@@ -123,8 +125,19 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
           </div>
         )}
 
-        {message.confirmation === "pending" && message.status === "done" && (
-          <ConfirmationButtons messageId={message.id} />
+        {message.allDayRequest && message.status === "done" && (
+          <div className="mt-4">
+            <AllDayCard
+              request={message.allDayRequest}
+              choice={message.confirmation === "pending" ? undefined : (message.allDayChoice ?? [])}
+              disabled={isGenerating}
+              onAnswer={(days) => void answerAllDay(message.id, days)}
+            />
+          </div>
+        )}
+
+        {message.confirmation === "pending" && message.status === "done" && !message.allDayRequest && (
+          <ConfirmationButtons messageId={message.id} labels={message.confirmationLabels} />
         )}
 
         {(Boolean(message.quickReplies?.length) || message.canStop === true) && message.status === "done" && (
@@ -163,7 +176,7 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
 }
 
 /** The only way to answer a yes/no question: nothing typed is interpreted. */
-function ConfirmationButtons({ messageId }: { messageId: string }) {
+function ConfirmationButtons({ messageId, labels }: { messageId: string; labels?: ConfirmationLabels }) {
   const answer = useChatStore((state) => state.answerConfirmation);
   const isGenerating = useChatStore((state) => state.isGenerating);
 
@@ -175,7 +188,7 @@ function ConfirmationButtons({ messageId }: { messageId: string }) {
         icon={<Check className="size-4" aria-hidden="true" />}
         onClick={() => void answer(messageId, true)}
       >
-        Sim
+        {labels?.yes ?? "Sim"}
       </Button>
       <Button
         variant="secondary"
@@ -184,7 +197,7 @@ function ConfirmationButtons({ messageId }: { messageId: string }) {
         icon={<X className="size-4" aria-hidden="true" />}
         onClick={() => void answer(messageId, false)}
       >
-        Não
+        {labels?.no ?? "Não"}
       </Button>
     </div>
   );
