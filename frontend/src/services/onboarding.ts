@@ -552,6 +552,8 @@ async function* answerCalibration(
       : `Calibrado! Para você, cada story point vale cerca de **${profile.minutos_por_story_point} min** de trabalho.`) +
     " Vou usar isso para estimar e encaixar suas tarefas na agenda.";
   yield* say(current.firstRun ? `${calibrated}\n\n${WHAT_I_DO}` : `${calibrated} ${BACK_TO_WORK}`);
+  // End of the initial profile setup: the guided tour of the interface opens.
+  if (current.firstRun) yield { type: "start_tutorial" };
 }
 
 /**

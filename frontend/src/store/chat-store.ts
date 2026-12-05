@@ -31,6 +31,8 @@ interface ChatState {
   isGenerating: boolean;
   /** The last reply settled the request: the next message starts a fresh conversation. */
   conversationEnded: boolean;
+  /** Bumped at the end of an initial profile setup: the chat screen opens the guided tour. */
+  tutorialRequests: number;
   selectModel: (modelId: ModelId) => void;
   sendMessage: (text: string) => Promise<void>;
   /**
@@ -142,6 +144,8 @@ export const useChatStore = create<ChatState>()(
               patchMessage(reply.id, () => ({ confirmation: "pending", confirmationForm: chunk.form }));
             } else if (chunk.type === "quick_replies") {
               patchMessage(reply.id, () => ({ quickReplies: chunk.options }));
+            } else if (chunk.type === "start_tutorial") {
+              set((state) => ({ tutorialRequests: state.tutorialRequests + 1 }));
             } else if (chunk.type === "stop_option") {
               patchMessage(reply.id, () => ({ canStop: true }));
             } else if (chunk.type === "deadline_request") {
@@ -189,6 +193,7 @@ export const useChatStore = create<ChatState>()(
         selectedModelId: DEFAULT_MODEL_ID,
         isGenerating: false,
         conversationEnded: false,
+        tutorialRequests: 0,
 
         selectModel: (selectedModelId) => set({ selectedModelId }),
 

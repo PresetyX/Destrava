@@ -13,12 +13,14 @@ import { useUiStore } from "@/store/ui-store";
 import { ChatHeader } from "./chat-header";
 import { Composer } from "./composer";
 import { MessageList } from "./message-list";
+import { useChatTutorial } from "./use-chat-tutorial";
 
 export function ChatScreen() {
   const router = useRouter();
   const user = useAuthStore((state) => state.user);
   const hydrated = useAuthStore((state) => state.hydrated);
   const isSidebarOpen = useUiStore((state) => state.panelView !== "closed");
+  const showTutorial = useChatTutorial(hydrated && user !== null);
 
   // Route guard: /chat is only reachable with a session.
   useEffect(() => {
@@ -61,7 +63,7 @@ export function ChatScreen() {
         <div className="absolute -top-64 left-1/2 size-[40rem] -translate-x-1/2 rounded-full bg-violet-700/15 blur-[140px]" />
       </div>
 
-      <ChatHeader user={user} />
+      <ChatHeader user={user} onShowTutorial={showTutorial} />
 
       {/* On large screens the thread makes room for the docked drawer. */}
       <main

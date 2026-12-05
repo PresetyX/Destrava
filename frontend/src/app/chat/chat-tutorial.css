@@ -1,0 +1,202 @@
+.driver-popover.chat-tutorial {
+  --driver-popover-font-family: var(--font-sans);
+  width: min(22rem, calc(100vw - 1.5rem));
+  min-width: 0;
+  max-width: none;
+  padding: 3rem 1rem 1rem;
+  /* Same look as the app's cards and menus (glass + glow). */
+  border: 1px solid rgb(189 147 249 / 0.25);
+  border-radius: 1rem;
+  background: rgb(40 42 54 / 0.96);
+  color: var(--color-white);
+  box-shadow:
+    0 0 0 1px rgb(189 147 249 / 0.15),
+    0 10px 40px -10px rgb(189 147 249 / 0.55);
+}
+
+.chat-tutorial .driver-popover-title {
+  font-family: var(--font-display);
+}
+
+.chat-tutorial .driver-popover-description {
+  max-height: max(5rem, calc(100dvh - 13rem));
+  overflow-y: auto;
+  color: var(--color-slate-300);
+}
+
+.driver-popover.chat-tutorial-agenda {
+  width: min(28rem, calc(100vw - 1.5rem));
+}
+
+.chat-tutorial-agenda .driver-popover-description {
+  overscroll-behavior: contain;
+}
+
+.chat-tutorial-agenda-caption {
+  margin-bottom: 0.5rem;
+}
+
+.chat-tutorial-agenda-counter {
+  color: var(--color-violet-200);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.chat-tutorial-agenda-screen {
+  margin-top: 0.625rem;
+  position: relative;
+  overflow: hidden;
+  border-radius: 0.625rem;
+  background: var(--color-ink-950);
+  box-shadow: 0 0 0 1px var(--color-violet-800);
+}
+
+.chat-tutorial-agenda-screen img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.chat-tutorial-agenda-highlight {
+  position: absolute;
+  border: 2px solid var(--color-amber-300);
+  background-color: color-mix(in srgb, var(--color-amber-300) 12%, transparent);
+  border-radius: 0.5rem;
+  box-shadow: 0 0 0 2px rgb(33 34 44 / 0.85);
+  pointer-events: none;
+}
+
+.chat-tutorial .driver-popover-description strong {
+  color: var(--color-violet-200);
+}
+
+.chat-tutorial .driver-popover-progress-text,
+.chat-tutorial .driver-popover-close-btn {
+  position: absolute;
+  top: 0.75rem;
+  line-height: 2rem;
+}
+
+.chat-tutorial .driver-popover-progress-text {
+  inset-inline-start: 1rem;
+  color: var(--color-violet-200);
+}
+
+.chat-tutorial .driver-popover-close-btn {
+  inset-inline-end: 0.75rem;
+  width: auto;
+  height: 2rem;
+  padding-inline: 0.625rem;
+  border-radius: 0.75rem;
+  color: var(--color-slate-300);
+  font: 500 0.8125rem/2rem var(--font-sans);
+}
+
+.chat-tutorial .driver-popover-close-btn:hover {
+  background: var(--color-ink-800);
+  color: var(--color-white);
+}
+
+/* Footer: "Pular etapa" on the left, "Voltar" / "Próximo" on the right (like the app's Button). */
+.chat-tutorial .driver-popover-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.chat-tutorial .driver-popover-navigation-btns {
+  display: flex;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+
+.chat-tutorial .driver-popover-footer-btn {
+  height: 2.5rem;
+  padding: 0 1rem;
+  border: 1px solid rgb(168 85 247 / 0.25);
+  border-radius: 0.75rem;
+  background: rgb(255 255 255 / 0.05);
+  color: var(--color-white);
+  font: 500 0.875rem/1 var(--font-sans);
+  text-shadow: none;
+  transition: background-color 0.2s, border-color 0.2s, box-shadow 0.2s;
+}
+
+.chat-tutorial .driver-popover-footer-btn:hover,
+.chat-tutorial .driver-popover-footer-btn:focus {
+  border-color: rgb(192 132 252 / 0.5);
+  background: rgb(255 255 255 / 0.1);
+}
+
+.chat-tutorial .driver-popover-next-btn,
+.chat-tutorial .driver-popover-next-btn:focus {
+  border-color: transparent;
+  background: linear-gradient(to bottom, var(--color-violet-400), var(--color-violet-500));
+  color: var(--color-ink-950);
+  box-shadow: 0 8px 30px -8px rgb(189 147 249 / 0.8);
+}
+
+.chat-tutorial .driver-popover-next-btn:hover {
+  border-color: transparent;
+  background: linear-gradient(to bottom, var(--color-violet-300), var(--color-violet-400));
+  box-shadow: 0 8px 36px -6px rgb(189 147 249 / 0.9);
+}
+
+/* "Pular etapa": a ghost button, quieter than the navigation. */
+.chat-tutorial-skip-step {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  height: 2.5rem;
+  padding: 0 0.5rem;
+  border-radius: 0.75rem;
+  color: var(--color-slate-400);
+  font: 500 0.875rem/1 var(--font-sans);
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.chat-tutorial-skip-step:hover {
+  background: rgb(255 255 255 / 0.08);
+  color: var(--color-white);
+}
+
+.chat-tutorial button:focus-visible {
+  outline: 2px solid var(--color-violet-200);
+  outline-offset: 2px;
+}
+
+.chat-tutorial .driver-popover-arrow-side-top {
+  border-top-color: var(--color-ink-900);
+}
+
+.chat-tutorial .driver-popover-arrow-side-right {
+  border-right-color: var(--color-ink-900);
+}
+
+.chat-tutorial .driver-popover-arrow-side-bottom {
+  border-bottom-color: var(--color-ink-900);
+}
+
+.chat-tutorial .driver-popover-arrow-side-left {
+  border-left-color: var(--color-ink-900);
+}
+
+.chat-tutorial-example {
+  margin-top: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-violet-800);
+  border-radius: 0.5rem;
+  background: var(--color-ink-950);
+}
+
+.chat-tutorial-list {
+  margin-top: 0.5rem;
+  padding-inline-start: 1.1rem;
+  list-style: disc;
+}
+
+.chat-tutorial-list li + li {
+  margin-top: 0.35rem;
+}

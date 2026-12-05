@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time
 
 import pytest
@@ -81,6 +82,47 @@ def test_perfil_novo_nao_tem_sono_nem_calibracao(cliente):
 
 def test_perfil_sem_conta_pede_login(cliente):
     assert cliente.get("/perfil").status_code == 401
+
+
+def test_tutorial_exibe_uma_vez_por_conta_mesmo_em_acessos_simultaneos(cliente):
+    perfil.ativar_conta(EMAIL)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        pedidos = [
+            executor.submit(cliente.post, "/perfil/tutorial", json={"email": EMAIL})
+            for _ in range(2)
+        ]
+        respostas = [pedido.result() for pedido in pedidos]
+
+    assert all(resposta.status_code == 200 for resposta in respostas)
+    assert sorted(resposta.json()["exibir"] for resposta in respostas) == [False, True]
+
+    outra_conta = "outra@exemplo.com"
+    perfil.ativar_conta(outra_conta)
+    assert cliente.post("/perfil/tutorial", json={"email": outra_conta}).json() == {"exibir": True}
+
+    perfil.ativar_conta(EMAIL)
+    assert cliente.post("/perfil/restaurar", json={"email": EMAIL}).status_code == 200
+    assert cliente.post("/perfil/tutorial", json={"email": EMAIL}).json() == {"exibir": False}
+
+
+def test_tutorial_importa_exibicao_anterior_preservando_o_perfil(cliente):
+    perfil.ativar_conta(EMAIL)
+    assert cliente.put("/perfil/hora-livre", json={"email": EMAIL, "min_free_slot_minutes": 45}).status_code == 200
+
+    resposta = cliente.post("/perfil/tutorial", json={"email": EMAIL.upper(), "ja_exibido": True})
+
+    assert resposta.json() == {"exibir": False}
+    assert cliente.post("/perfil/tutorial", json={"email": EMAIL}).json() == {"exibir": False}
+    assert cliente.get("/perfil").json()["min_free_slot_minutes"] == 45
+
+
+def test_tutorial_so_registra_para_a_conta_ativa(cliente):
+    assert cliente.post("/perfil/tutorial", json={"email": EMAIL}).status_code == 401
+
+    perfil.ativar_conta("outra@exemplo.com")
+    assert cliente.post("/perfil/tutorial", json={"email": EMAIL}).status_code == 403
+    assert perfil.obter_perfil(EMAIL) == {}
 
 
 def test_salvar_sono_grava_na_conta_e_aplica(cliente):
