@@ -14,7 +14,7 @@ O Planejador transforma a descrição de um projeto em uma lista de etapas (tare
 | 2 | O RAG busca trechos da base do Planejador para o prompt | Código |
 | 3 | O LLM devolve o plano em JSON (esquema enviado ao Ollama como `format`) | LLM |
 | 4 | O agente valida o plano (abaixo) | Código |
-| 5 | O embedding BGE-M3 e a rede neural (`modelos/rede_neural.pt`) estimam os story points; o valor do LLM é descartado | Código |
+| 5 | O embedding BGE-M3 e a rede neural (`modelos/rede_neural.pt`) estimam os story points; o valor do LLM é descartado. Só tarefas cujo valor mudou são acrescentadas a `mlops/global_dataset.csv` | Código |
 | 6 | `tempo_estimado_minutos` = `story_points × MINUTOS_POR_STORY_POINT` | Código |
 
 ## Contrato

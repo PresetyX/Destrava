@@ -2,6 +2,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+import backend.main as main
 from backend.main import (
     ProjetoRequest,
     criar_projeto,
@@ -9,6 +10,15 @@ from backend.main import (
     registrar_respostas_calibracao,
     story_points_perguntas,
 )
+
+
+@pytest.fixture(autouse=True)
+def dataset_story_points_temporario(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        main,
+        "CAMINHO_DATASET_STORY_POINTS",
+        tmp_path / "global_dataset.csv",
+    )
 
 
 def test_listar_perguntas_calibracao_devolve_lista_no_contrato():

@@ -507,6 +507,58 @@ O artefato `modelos/rede_neural.pt` contém o `state_dict` da MLP, a PCA e o `St
 | Local | `STORY_POINTS_URL` vazio | `requirements-ia.txt`; o modelo é carregado ao iniciar o backend |
 | Remoto | `STORY_POINTS_URL` definido | Só `httpx`; se o serviço estiver fora do ar, `POST /projetos` responde `503` |
 
+### Treino manual da rede global
+
+Diferente da rede especializada (que faz fine-tuning automático por usuário), **o treino da rede global é manual**. O dataset global é alimentado automaticamente apenas quando o usuário **conclui** uma etapa (`POST /calendar/events/{id}/concluir`), não ao criar ou editar projetos. O treino do modelo só ocorre quando disparado explicitamente.
+
+**Como treinar/retrainar manualmente:**
+
+```bash
+# Ative o ambiente virtual e instale as dependências pesadas
+source .venv/bin/activate
+pip install -r requirements-ia.txt
+
+# Rode o treino manual (usa mlops/global_dataset.csv)
+python -c "
+from mlops.global_training import treinar_modelo_global
+treinar_modelo_global()
+"
+```
+
+**O que o treino faz:**
+1. Lê `mlops/global_dataset.csv` (colunas: `text`, `storypoints`, `created_at`)
+2. Gera embeddings BGE-M3 (com cache em `mlops/embeddings_cache.npz`)
+3. Ajusta PCA (64 componentes) e StandardScaler
+4. Treina a MLP (16 épocas, AdamW, lr=1e-3, dropout=0.1)
+5. Salva o modelo em `modelos/rede_neural.pt` com todos os parâmetros de pré-processamento
+6. Atualiza `mlops/global_metadata.json` com metadados do treino
+
+**Quando retreinar:**
+- Após adicionar muitas novas amostras ao dataset global
+- Quando o desempenho do modelo cair (verifique via `GET /modelo-global/status`)
+- Periodicamente (ex.: semanal/quinzenal em produção)
+
+**Endpoint de status:**
+```bash
+curl http://127.0.0.1:8000/modelo-global/status
+```
+
+Retorna:
+```json
+{
+  "total_amostras": 1500,
+  "modelo_disponivel": true,
+  "atingiu_minimo": true,
+  "treino_manual": true,
+  "amostras_ultimo_treino": 1200,
+  "novas_amostras_desde_treino": 300,
+  "ultimo_treino_em": "2026-12-01T10:30:00+00:00",
+  "config": { ... }
+}
+```
+
+**Requisitos mínimos:** 50 amostras válidas (story points 1–30) no dataset para o primeiro treino.
+
 ## RAG e bases de conhecimento
 
 Pipeline em LangChain: chunking por seções Markdown, embeddings no Ollama (`nomic-embed-text`), banco vetorial Chroma, busca híbrida (embeddings + BM25 com stopwords e stemmer RSLP em português) e montagem do prompt. Sem o modelo de embeddings, o RAG funciona só com BM25. Detalhes em [`docs/rag.md`](docs/rag.md).
