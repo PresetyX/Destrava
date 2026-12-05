@@ -138,6 +138,7 @@ def test_confirmar_autorizacao_dia_inteiro(autorizado):
     original = {
         "status": "confirmacao",
         "classificacao": "corrido",
+        "mensagem": "Prazo CORRIDO.",
         "dados": {
             "eventos": [{"titulo": "Tarefa original"}]
         }
@@ -146,15 +147,23 @@ def test_confirmar_autorizacao_dia_inteiro(autorizado):
     alternativo = {
         "status": "confirmacao",
         "classificacao": "tranquilo",
+        "mensagem": "Prazo TRANQUILO.",
         "dados": {
             "eventos": [{"titulo": "Tarefa alternativa"}]
         }
     }
 
+    viagem = {
+        "id": "viagem123",
+        "titulo": "Viagem",
+        "inicio": datetime(2026, 12, 15, tzinfo=config.FUSO).isoformat(),
+        "fim": datetime(2026, 12, 16, tzinfo=config.FUSO).isoformat(),
+    }
+
     supervisor.autorizacao_dia_inteiro_pendente = {
         "original": original,
         "alternativo": alternativo,
-        "dias_ocupados": [{"id": "viagem123"}]
+        "dias_ocupados": [viagem]
     }
 
     resultado = supervisor.confirmar_autorizacao_dia_inteiro(
@@ -162,12 +171,16 @@ def test_confirmar_autorizacao_dia_inteiro(autorizado):
     )
 
     if autorizado:
-        assert resultado == alternativo
-        assert supervisor.dias_inteiros_autorizados == [
-            {"id": "viagem123"}
-        ]
+        assert resultado["dados"]["eventos"] == alternativo["dados"]["eventos"]
+        assert resultado["classificacao"] == "tranquilo"
+        # Liberar o dia mudou o prazo: o usuário é avisado para revisar.
+        assert resultado["prazo_alterado"] is True
+        assert resultado["classificacao_original"] == "corrido"
+        assert [dia["id"] for dia in supervisor.dias_inteiros_autorizados] == ["viagem123"]
+        assert resultado["dados"]["dias_liberados"] == ["2026-12-15"]
     else:
-        assert resultado == original
+        assert resultado["dados"]["eventos"] == original["dados"]["eventos"]
+        assert "prazo_alterado" not in resultado
         assert supervisor.dias_inteiros_autorizados == []
 
     assert supervisor.cronograma_pendente == (
