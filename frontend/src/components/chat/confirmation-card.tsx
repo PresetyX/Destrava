@@ -16,7 +16,11 @@ import {
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { formatLongDate } from "@/lib/format";
-import type { ChatMessage, ConfirmationValues } from "@/lib/types";
+import type {
+  ChatMessage,
+  ConfirmationValues,
+  RecurrenceConfirmationConfig,
+} from "@/lib/types";
 import { todayIso } from "@/services/project-planner";
 
 type Card = NonNullable<ChatMessage["confirmationForm"]>;
@@ -85,6 +89,20 @@ function queryPeriod(inicio: string, fim: string): string {
     : `entre ${brDate(d1)} às ${t1} e ${brDate(d2)} às ${t2}`;
 }
 const CHANGE_LABELS = { titulo: "Novo título", descricao: "Descrição", local: "Local" } as const;
+const RECURRENCE_SCOPES = {
+  ocorrencia: "Somente esta ocorrência",
+  todas: "Todas as ocorrências da série",
+  esta_e_seguintes: "Esta ocorrência e as seguintes",
+} as const;
+const WEEKDAYS = [
+  { code: "MO", label: "Seg" },
+  { code: "TU", label: "Ter" },
+  { code: "WE", label: "Qua" },
+  { code: "TH", label: "Qui" },
+  { code: "FR", label: "Sex" },
+  { code: "SA", label: "Sáb" },
+  { code: "SU", label: "Dom" },
+] as const;
 
 /** The new start and end, when the card edits them (an edit of only title or place has none). */
 function timeOf(card: PeriodCard): { inicio: string; fim: string } | null {
@@ -101,7 +119,34 @@ function initialFields(card: PeriodCard) {
     endDate = addDays(endDate, -1);
     endTime = "23:59";
   }
+  if ((card.acao === "criar" || card.acao === "editar") && card.recurrence_config) {
+    endDate = card.recurrence_config.until ?? "";
+  }
   return { startDate, startTime, endDate, endTime };
+}
+
+function recurrenceSummary(
+  config: RecurrenceConfirmationConfig,
+  weekdays: string[],
+  until: string,
+  startTime: string,
+  endTime: string,
+  startDate: string,
+): string {
+  const interval = config.interval;
+  const frequency =
+    config.frequency === "DAILY"
+      ? interval === 1 ? "Todos os dias" : `A cada ${interval} dias`
+      : config.frequency === "WEEKLY"
+        ? `${interval === 1 ? "Toda" : `A cada ${interval} semanas,`} ${WEEKDAYS
+            .filter((day) => weekdays.includes(day.code))
+            .map((day) => day.label.toLowerCase())
+            .join(" e ")}`
+        : interval === 1
+          ? `Todo dia ${Number(startDate.slice(8, 10))}`
+          : `A cada ${interval} meses, dia ${Number(startDate.slice(8, 10))}`;
+  const untilText = until ? `, até ${brDate(until)}` : ", sem data final";
+  return `${frequency}, ${startTime}–${endTime}${untilText}`;
 }
 
 const inputClass =
@@ -257,6 +302,11 @@ function SearchCard({ card, active, onAnswer }: CardProps<SearchCardData>) {
 function PeriodConfirmationCard({ card, active, onAnswer }: CardProps<PeriodCard>) {
   const initial = initialFields(card);
   const [fields, setFields] = useState(initial);
+  const recurrenceConfig =
+    card.acao === "criar" || card.acao === "editar" ? card.recurrence_config : undefined;
+  const [weekdays, setWeekdays] = useState<RecurrenceConfirmationConfig["weekdays"]>(
+    recurrenceConfig?.weekdays ?? [],
+  );
   const hintId = useId();
   const meta = TITLES[card.acao];
   const Icon = meta.icon;
@@ -265,10 +315,26 @@ function PeriodConfirmationCard({ card, active, onAnswer }: CardProps<PeriodCard
     const { confirmed, values } = card.answer;
     const period = values && "inicio" in values ? values : null;
     const shown = period ?? timeOf(card) ?? (card.acao === "excluir" || card.acao === "editar" ? card.evento : null)!;
+    const confirmedRecurrence = period?.recurrence_config ?? recurrenceConfig;
+    const confirmedWeekdays = period?.recurrence_config?.weekdays ?? weekdays;
+    const confirmedUntil = period?.recurrence_config
+      ? period.recurrence_config.until ?? ""
+      : fields?.endDate ?? "";
     const summary =
       card.acao === "visualizar"
         ? `consultar ${queryPeriod(shown.inicio, shown.fim)}`
-        : when(shown.inicio, shown.fim);
+        : `${when(shown.inicio, shown.fim)}${
+            confirmedRecurrence
+              ? ` · ${recurrenceSummary(
+                  confirmedRecurrence,
+                  confirmedWeekdays,
+                  confirmedUntil,
+                  split(shown.inicio)[1],
+                  split(shown.fim)[1],
+                  split(shown.inicio)[0],
+                )}`
+              : ""
+          }`;
     return <AnsweredCard confirmed={confirmed} summary={summary} />;
   }
 
@@ -283,36 +349,96 @@ function PeriodConfirmationCard({ card, active, onAnswer }: CardProps<PeriodCard
     : card.acao === "visualizar" && fields.endTime === "23:59"
       ? `${addDays(endDate, 1)}T00:00`
       : `${endDate}T${fields.endTime}`;
-  const incomplete = fields !== null && Object.values(fields).some((value) => !value);
+  const incomplete =
+    fields !== null &&
+    (!fields.startDate ||
+      !fields.startTime ||
+      !fields.endTime ||
+      (card.acao === "visualizar" && !fields.endDate));
   const inverted = fields !== null && !incomplete && end <= start;
   const past = fields !== null && !incomplete && card.acao !== "visualizar" && start <= nowLocal();
+  const startWeekday =
+    fields?.startDate && recurrenceConfig?.frequency === "WEEKLY"
+      ? (["SU", "MO", "TU", "WE", "TH", "FR", "SA"][
+          new Date(`${fields.startDate}T12:00:00`).getDay()
+        ] as RecurrenceConfirmationConfig["weekdays"][number])
+      : undefined;
+  const recurrenceError =
+    recurrenceConfig?.frequency === "WEEKLY" && weekdays.length === 0
+      ? "Selecione ao menos um dia da semana."
+      : startWeekday && !weekdays.includes(startWeekday)
+        ? "A data de início precisa coincidir com um dia da semana selecionado."
+      : recurrenceConfig && fields?.endDate && fields.endDate < fields.startDate
+        ? "A data final da recorrência deve ser igual ou posterior à data de início."
+        : null;
   const error = incomplete
-    ? "Preencha o dia e os horários."
+    ? "Preencha a data de início e os horários."
     : inverted
       ? "O fim deve ser depois do início."
       : past
         ? "Esse horário já passou. Escolha um a partir de agora."
-        : null;
-  const changed =
+        : recurrenceError;
+  const fieldsChanged =
     fields !== null &&
     initial !== null &&
-    (Object.keys(fields) as (keyof typeof fields)[]).some((key) =>
-      key === "endDate" && card.acao !== "visualizar" ? false : fields[key] !== initial[key],
-    );
+    ((Object.keys(fields) as (keyof typeof fields)[]).some((key) =>
+      key === "endDate" && card.acao !== "visualizar" && !recurrenceConfig
+        ? false
+        : fields[key] !== initial[key],
+    ) ||
+      (recurrenceConfig !== undefined &&
+        weekdays.join(",") !== recurrenceConfig.weekdays.join(",")));
+  const changed = Boolean(fieldsChanged);
 
   function submit(event: FormEvent) {
     event.preventDefault();
     if (error) return;
-    onAnswer(true, changed ? { inicio: start, fim: end } : undefined);
+    const recurrenceValues =
+      recurrenceConfig && fields
+        ? {
+            ...recurrenceConfig,
+            weekdays,
+            until: fields.endDate || null,
+          }
+        : undefined;
+    onAnswer(
+      true,
+      changed
+        ? {
+            inicio: start,
+            fim: end,
+            ...(recurrenceValues ? { recurrence_config: recurrenceValues } : {}),
+          }
+        : undefined,
+    );
   }
 
   const set = (key: keyof NonNullable<typeof fields>) => (event: { target: { value: string } }) =>
     setFields((current) => (current ? { ...current, [key]: event.target.value } : current));
+  const toggleWeekday = (day: RecurrenceConfirmationConfig["weekdays"][number]) =>
+    setWeekdays((current) =>
+      current.includes(day)
+        ? current.filter((value) => value !== day)
+        : WEEKDAYS.filter((value) => [...current, day].includes(value.code)).map((value) => value.code),
+    );
   const minDate = card.acao === "visualizar" ? undefined : todayIso();
 
   const time = timeOf(card);
   const detected = time ? when(time.inicio, time.fim) : null;
   const overlaps = card.acao === "criar" || card.acao === "editar" ? (card.sobreposicoes ?? []) : [];
+  const recurrenceText =
+    recurrenceConfig && fields
+      ? recurrenceSummary(
+          recurrenceConfig,
+          weekdays,
+          fields.endDate,
+          fields.startTime,
+          fields.endTime,
+          fields.startDate,
+        )
+      : card.acao === "criar" || card.acao === "editar"
+        ? card.resumo_recurrence
+        : undefined;
 
   return (
     <motion.form
@@ -337,7 +463,16 @@ function PeriodConfirmationCard({ card, active, onAnswer }: CardProps<PeriodCard
             no período abaixo.
           </p>
         )}
-        {card.acao === "criar" && <p className="font-medium text-white">{card.titulo}</p>}
+        {card.acao === "criar" && (
+          <>
+            <p className="font-medium text-white">{card.titulo}</p>
+            {recurrenceText && (
+              <p className="text-slate-400">
+                Recorrência: <span className="text-slate-200">{recurrenceText}</span>
+              </p>
+            )}
+          </>
+        )}
         {(card.acao === "editar" || card.acao === "excluir") && (
           <p>
             <span className="font-medium text-white">{card.evento.titulo}</span>
@@ -350,6 +485,16 @@ function PeriodConfirmationCard({ card, active, onAnswer }: CardProps<PeriodCard
               {CHANGE_LABELS[key as keyof typeof CHANGE_LABELS]}: <span className="text-slate-200">{value || "(vazio)"}</span>
             </p>
           ))}
+        {card.acao === "editar" && recurrenceText && (
+          <p className="text-slate-400">
+            Alteração da recorrência: <span className="text-slate-200">{recurrenceText}</span>
+          </p>
+        )}
+        {card.acao === "excluir" && card.escopo_exclusao && (
+          <p className="text-slate-400">
+            Escopo: <span className="text-slate-200">{RECURRENCE_SCOPES[card.escopo_exclusao]}</span>
+          </p>
+        )}
       </div>
 
       <p
@@ -400,7 +545,68 @@ function PeriodConfirmationCard({ card, active, onAnswer }: CardProps<PeriodCard
       )}
 
       {/* An edit of only the title, description or place has no date fields. */}
-      {fields && (card.acao === "criar" || card.acao === "editar") && (
+      {fields && recurrenceConfig && (card.acao === "criar" || card.acao === "editar") && (
+        <div className="mt-3 space-y-2">
+          <div className="flex gap-2">
+            <Field label="Data de início">
+              <input
+                type="date"
+                required
+                min={minDate}
+                value={fields.startDate}
+                onChange={set("startDate")}
+                aria-invalid={past || undefined}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Repetir até (opcional)">
+              <input
+                type="date"
+                min={fields.startDate || minDate}
+                value={fields.endDate}
+                onChange={set("endDate")}
+                aria-invalid={Boolean(fields.endDate && fields.endDate < fields.startDate) || undefined}
+                className={inputClass}
+              />
+            </Field>
+          </div>
+          <div className="flex gap-2">
+            <Field label="Hora de início">
+              <input type="time" required value={fields.startTime} onChange={set("startTime")} aria-invalid={past || inverted || undefined} className={inputClass} />
+            </Field>
+            <Field label="Hora de fim">
+              <input type="time" required value={fields.endTime} onChange={set("endTime")} aria-invalid={inverted || undefined} className={inputClass} />
+            </Field>
+          </div>
+          {recurrenceConfig.frequency === "WEEKLY" && (
+            <div>
+              <p className="mb-1.5 text-xs text-slate-400">Dias da semana</p>
+              <div role="group" aria-label="Dias da semana da recorrência" className="grid grid-cols-7 gap-1.5">
+                {WEEKDAYS.map((day) => {
+                  const selected = weekdays.includes(day.code);
+                  return (
+                    <button
+                      key={day.code}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => toggleWeekday(day.code)}
+                      className={`rounded-lg border px-1 py-2 text-xs transition ${
+                        selected
+                          ? "border-violet-400/70 bg-violet-600/25 text-white"
+                          : "border-white/10 bg-white/5 text-slate-300 hover:border-violet-400/50 hover:bg-white/10"
+                      }`}
+                    >
+                      {day.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {fields && !recurrenceConfig && (card.acao === "criar" || card.acao === "editar") && (
         <div className="mt-3 space-y-2">
           <Field label={card.acao === "editar" ? "Novo dia" : "Dia"}>
             <input type="date" required min={minDate} value={fields.startDate} onChange={set("startDate")} aria-invalid={past || undefined} className={inputClass} />

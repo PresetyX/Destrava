@@ -643,6 +643,50 @@ def _validar_e_resumir_recurrence(
     return recurrence_validada, resumo, None
 
 
+def _recurrence_da_configuracao_cartao(
+    configuracao: dict, inicio: datetime, fim: datetime
+) -> tuple[list[str] | None, str | None, str | None]:
+    """Gera e valida a RRULE editada no cartão recorrente."""
+    frequencia = configuracao.get("frequency")
+    if frequencia not in {"DAILY", "WEEKLY", "MONTHLY"}:
+        return None, None, "A frequência da recorrência é inválida."
+    try:
+        intervalo = int(configuracao.get("interval", 1))
+    except (TypeError, ValueError):
+        return None, None, "O intervalo da recorrência deve ser um número inteiro positivo."
+    if intervalo < 1:
+        return None, None, "O intervalo da recorrência deve ser um número inteiro positivo."
+
+    partes = [f"FREQ={frequencia}"]
+    if intervalo > 1:
+        partes.append(f"INTERVAL={intervalo}")
+    if frequencia == "WEEKLY":
+        dias = configuracao.get("weekdays")
+        if not isinstance(dias, list) or not dias:
+            return None, None, "Selecione ao menos um dia da semana."
+        codigos_validos = {"MO", "TU", "WE", "TH", "FR", "SA", "SU"}
+        if any(dia not in codigos_validos for dia in dias):
+            return None, None, "Os dias da semana selecionados são inválidos."
+        if len(set(dias)) != len(dias):
+            return None, None, "Os dias da semana selecionados estão duplicados."
+        if _DIAS_RRULE[inicio.weekday()][1] not in dias:
+            return None, None, "A data de início precisa coincidir com um dia da semana selecionado."
+        partes.append(f"BYDAY={','.join(dias)}")
+    elif configuracao.get("weekdays"):
+        return None, None, "Dias da semana só podem ser selecionados em recorrências semanais."
+    if frequencia == "MONTHLY":
+        partes.append(f"BYMONTHDAY={inicio.day}")
+
+    limite = configuracao.get("until")
+    try:
+        data_limite = date.fromisoformat(limite) if limite else None
+    except (TypeError, ValueError):
+        return None, None, "A data final da recorrência é inválida."
+    return _validar_e_resumir_recurrence(
+        ["RRULE:" + ";".join(partes)], inicio, fim, data_limite
+    )
+
+
 _DIAS_DA_SEMANA = ("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
 _NOMES_DOS_DIAS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
                    "sexta-feira", "sábado", "domingo")
@@ -808,10 +852,39 @@ def _texto_sobreposicoes(sobreposicoes: list[dict]) -> str:
     return f"Atenção: esse horário se sobrepõe a {', '.join(itens)}."
 
 
-def _cartao_da_operacao(operacao: dict) -> dict:
-    """Cartão de edição/exclusão: o evento e, se a edição muda o horário, o novo dia e horário.
+def _configuracao_recurrence_cartao(
+    recurrence: list[str], inicio: datetime, fim: datetime
+) -> dict | None:
+    """Converte a RRULE validada para os controles editáveis do cartão."""
+    regras, _, erro = _validar_e_resumir_recurrence(recurrence, inicio, fim)
+    if erro or not regras:
+        return None
+    componentes = dict(
+        parte.split("=", 1) for parte in regras[0].partition(":")[2].split(";")
+    )
+    limite = componentes.get("UNTIL")
+    if limite:
+        if re.fullmatch(r"\d{8}", limite):
+            ate = datetime.strptime(limite, "%Y%m%d").date()
+        else:
+            ate = datetime.strptime(limite, "%Y%m%dT%H%M%SZ").replace(
+                tzinfo=timezone.utc
+            ).astimezone(config.FUSO).date()
+        limite = ate.isoformat()
+    return {
+        "frequency": componentes["FREQ"],
+        "interval": int(componentes.get("INTERVAL", "1")),
+        "weekdays": componentes.get("BYDAY", "").split(",")
+        if componentes.get("BYDAY")
+        else [],
+        "until": limite,
+    }
 
-    Edição sem mudança de horário (só título, descrição ou local) não tem campos de data.
+
+def _cartao_da_operacao(operacao: dict) -> dict:
+    """Cartão de edição/exclusão, com período e controles quando a edição é recorrente.
+
+    Edição sem mudança de horário nem recorrência (só título, descrição ou local) não tem campos de data.
     """
     evento = operacao["evento"]
     cartao = {"acao": operacao["acao"],
@@ -822,8 +895,31 @@ def _cartao_da_operacao(operacao: dict) -> dict:
             cartao["inicio"] = entrada["inicio"]
             cartao["fim"] = entrada["fim"]
             cartao["sobreposicoes"] = operacao.get("sobreposicoes") or []
+        if entrada.get("recurrence"):
+            inicio = datetime.fromisoformat(entrada.get("inicio", evento["inicio"]))
+            fim = datetime.fromisoformat(entrada.get("fim", evento["fim"]))
+            configuracao = _configuracao_recurrence_cartao(
+                entrada["recurrence"], inicio, fim
+            )
+            if configuracao is not None:
+                cartao["inicio"] = entrada.get("inicio", evento["inicio"])
+                cartao["fim"] = entrada.get("fim", evento["fim"])
+                cartao["recurrence_config"] = configuracao
         cartao["alteracoes"] = {campo: entrada[campo] for campo in ("titulo", "descricao", "local")
                                 if campo in entrada}
+        if "recurrence" in entrada:
+            recurrence = entrada["recurrence"]
+            if not recurrence:
+                cartao["resumo_recurrence"] = "Remover recorrência"
+            else:
+                inicio = datetime.fromisoformat(entrada.get("inicio", evento["inicio"]))
+                fim = datetime.fromisoformat(entrada.get("fim", evento["fim"]))
+                _, resumo, erro = _validar_e_resumir_recurrence(
+                    recurrence, inicio, fim
+                )
+                cartao["resumo_recurrence"] = (
+                    resumo if resumo and not erro else "; ".join(recurrence)
+                )
     elif operacao["acao"] == "excluir":
         cartao["escopo_exclusao"] = operacao["entrada"].get("escopo")
     return cartao
@@ -1686,9 +1782,9 @@ class AgenteSupervisor:
     def confirmar_evento(self, confirmado: bool, valores: dict | None = None) -> dict:
         """Cria (ou descarta) o evento avulso que está aguardando confirmação.
 
-        ``valores`` ({"inicio", "fim"}): o dia e o horário corrigidos no cartão
-        de confirmação. Se não servirem (passado, sono, ocupado), o cartão volta
-        com o motivo e a pendência continua.
+        ``valores``: período e, quando recorrente, as configurações editadas no cartão.
+        Se não servirem (passado, sono, ocupado), o cartão volta com o motivo e
+        a pendência continua.
         """
         evento = self.evento_pendente
         if evento is None:
@@ -1703,9 +1799,20 @@ class AgenteSupervisor:
                     sobreposicoes=self.sobreposicoes_mostradas,
                     resumo_recurrence=self.resumo_recurrence_pendente,
                 )
-            if (corrigido["inicio"], corrigido["fim"]) != (evento["inicio"], evento["fim"]):
-                # Novo horário: as sobreposições avisadas antes não valem mais para ele.
+            if "recurrence_config" in valores:
+                _, self.resumo_recurrence_pendente, _ = _validar_e_resumir_recurrence(
+                    corrigido["recurrence"],
+                    datetime.fromisoformat(corrigido["inicio"]),
+                    datetime.fromisoformat(corrigido["fim"]),
+                )
+            horario_alterado = (corrigido["inicio"], corrigido["fim"]) != (
+                evento["inicio"], evento["fim"]
+            )
+            if corrigido != evento:
+                # Uma alteração na recorrência também deve substituir o evento pendente.
                 self.evento_pendente = evento = corrigido
+            if horario_alterado:
+                # Novo horário: as sobreposições avisadas antes não valem mais para ele.
                 self.sobreposicoes_mostradas = []
 
         if confirmado:
@@ -1852,6 +1959,12 @@ class AgenteSupervisor:
             if motivo:
                 return self._pedir_confirmacao_lote(lote, aviso=motivo)
             entrada = operacao["entrada"] = corrigido
+            if "recurrence_config" in valores:
+                _, operacao["resumo_recurrence"], _ = _validar_e_resumir_recurrence(
+                    corrigido["recurrence"],
+                    datetime.fromisoformat(corrigido["inicio"]),
+                    datetime.fromisoformat(corrigido["fim"]),
+                )
         elif acao == "editar" and valores:
             try:
                 inicio, fim = _horarios_do_cartao(valores)
@@ -1862,8 +1975,16 @@ class AgenteSupervisor:
                         f"Esse horário cai no seu sono ({config.HORARIO_DORMIR:%H:%M} às "
                         f"{config.HORARIO_ACORDAR:%H:%M})."
                     )
+                dados_edicao = {**entrada, "inicio": inicio.isoformat(), "fim": fim.isoformat()}
+                if "recurrence_config" in valores:
+                    recurrence, _, erro = _recurrence_da_configuracao_cartao(
+                        valores["recurrence_config"], inicio, fim
+                    )
+                    if erro or recurrence is None:
+                        raise ValueError(erro or "Não foi possível validar a recorrência.")
+                    dados_edicao["recurrence"] = recurrence
                 entrada = PedidoEdicao.model_validate(
-                    {**entrada, "inicio": inicio.isoformat(), "fim": fim.isoformat()}
+                    dados_edicao
                 ).model_dump(mode="json", exclude_none=True)
                 operacao["entrada"] = entrada
             except ValidationError as erro:
@@ -2258,8 +2379,16 @@ class AgenteSupervisor:
         """O evento com o dia e o horário do cartão, ou o motivo de não servir."""
         try:
             inicio, fim = _horarios_do_cartao(valores)
+            dados_corrigidos = {**evento, "inicio": inicio.isoformat(), "fim": fim.isoformat()}
+            if "recurrence_config" in valores:
+                recurrence, _, erro = _recurrence_da_configuracao_cartao(
+                    valores["recurrence_config"], inicio, fim
+                )
+                if erro or recurrence is None:
+                    return evento, erro or "Não foi possível validar a recorrência."
+                dados_corrigidos["recurrence"] = recurrence
             corrigido = PedidoCriacao.model_validate(
-                {**evento, "inicio": inicio.isoformat(), "fim": fim.isoformat()}
+                dados_corrigidos
             ).model_dump(mode="json", exclude_none=True)
         except ValidationError as erro:
             return evento, erro.errors()[0].get("msg", "Dados inválidos.").removeprefix("Value error, ")
@@ -2295,11 +2424,19 @@ class AgenteSupervisor:
             mensagem = f"{aviso} Escolha outro dia ou horário. {mensagem}"
         if sobreposicoes:
             mensagem = f"{_texto_sobreposicoes(sobreposicoes)} {mensagem}"
+        recurrence_config = None
+        if evento.get("recurrence"):
+            recurrence_config = _configuracao_recurrence_cartao(
+                evento["recurrence"], inicio, fim
+            )
+        formulario = {"acao": "criar", "titulo": evento["titulo"],
+                      "inicio": evento["inicio"], "fim": evento["fim"], "aviso": aviso,
+                      "sobreposicoes": sobreposicoes or [],
+                      "resumo_recurrence": resumo_recurrence}
+        if recurrence_config:
+            formulario["recurrence_config"] = recurrence_config
         return {"status": "confirmacao", "acao": "criar", "mensagem": mensagem,
-                "formulario": {"acao": "criar", "titulo": evento["titulo"],
-                               "inicio": evento["inicio"], "fim": evento["fim"], "aviso": aviso,
-                               "sobreposicoes": sobreposicoes or [],
-                               "resumo_recurrence": resumo_recurrence}}
+                "formulario": formulario}
 
     def _consultar(self, tipo: str, entrada: dict) -> dict:
         """Consulta a agenda no período (livres, eventos ou conflitos) e formata a resposta."""
@@ -2850,8 +2987,8 @@ class AgenteSupervisor:
     def _confirmar_operacao_evento(self, confirmado: bool, valores: dict | None = None) -> dict:
         """Edita ou exclui o evento pendente.
 
-        ``valores`` ({"inicio", "fim"}), só na edição: o novo dia e horário
-        corrigidos no cartão. Se não servirem, o cartão volta com o motivo.
+        ``valores``: período corrigido e configurações de recorrência, quando
+        exibidos na edição. Se não servirem, o cartão volta com o motivo.
         """
         operacao = self.operacao_pendente
         if confirmado and valores and operacao and operacao["acao"] == "editar":
@@ -2862,8 +2999,20 @@ class AgenteSupervisor:
                 if not _horario_acordado(inicio, fim):
                     raise ValueError(f"Esse horário cai no seu sono ({config.HORARIO_DORMIR:%H:%M} às "
                                      f"{config.HORARIO_ACORDAR:%H:%M}).")
+                dados_edicao = {
+                    **operacao["entrada"],
+                    "inicio": inicio.isoformat(),
+                    "fim": fim.isoformat(),
+                }
+                if "recurrence_config" in valores:
+                    recurrence, _, erro = _recurrence_da_configuracao_cartao(
+                        valores["recurrence_config"], inicio, fim
+                    )
+                    if erro or recurrence is None:
+                        raise ValueError(erro or "Não foi possível validar a recorrência.")
+                    dados_edicao["recurrence"] = recurrence
                 entrada = PedidoEdicao.model_validate(
-                    {**operacao["entrada"], "inicio": inicio.isoformat(), "fim": fim.isoformat()}
+                    dados_edicao
                 ).model_dump(mode="json", exclude_none=True)
             except ValidationError as erro:
                 aviso = erro.errors()[0].get("msg", "Dados inválidos.").removeprefix("Value error, ")

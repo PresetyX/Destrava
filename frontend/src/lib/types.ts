@@ -214,6 +214,8 @@ export type ConfirmationForm =
       sobreposicoes?: OverlappingEvent[];
       /** Human-readable recurrence summary, when creating a recurring event. */
       resumo_recurrence?: string | null;
+      /** Editable recurrence controls for daily, weekly, or monthly events. */
+      recurrence_config?: RecurrenceConfirmationConfig;
     }
   | {
       acao: "editar";
@@ -224,6 +226,10 @@ export type ConfirmationForm =
       sobreposicoes?: OverlappingEvent[];
       /** Other changes (title, description, place), shown as text. */
       alteracoes?: { titulo?: string; descricao?: string; local?: string };
+      /** Human-readable recurrence change, when changing the event's recurrence. */
+      resumo_recurrence?: string;
+      /** Editable recurrence controls for daily, weekly, or monthly events. */
+      recurrence_config?: RecurrenceConfirmationConfig;
       aviso?: string | null;
     }
   | {
@@ -251,11 +257,24 @@ export interface ConfirmationLabels {
   no: string;
 }
 
+export interface RecurrenceConfirmationConfig {
+  frequency: "DAILY" | "WEEKLY" | "MONTHLY";
+  interval: number;
+  weekdays: ("MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU")[];
+  until: string | null;
+}
+
 /**
- * Values chosen on the card, without time zone: a period ("2026-12-03T14:00" to "...T15:00") or,
- * on the search card, a day and an optional time ("" = the whole day).
+ * Values chosen on the card, without time zone: a period ("2026-12-03T14:00" to "...T15:00"),
+ * optional recurrence controls, or, on the search card, a day and optional time.
  */
-export type ConfirmationValues = { inicio: string; fim: string } | { data: string; hora: string };
+export type ConfirmationValues =
+  | {
+      inicio: string;
+      fim: string;
+      recurrence_config?: RecurrenceConfirmationConfig;
+    }
+  | { data: string; hora: string };
 
 /** Deadline form for a project: the planner only runs with the date confirmed here. */
 export interface DeadlineRequest {

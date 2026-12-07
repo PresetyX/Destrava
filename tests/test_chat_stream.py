@@ -10,7 +10,7 @@ from starlette.requests import Request
 
 from destrava.agents.supervisor import AgenteSupervisor
 from destrava.core import config
-from backend.chat import _supervisor, router
+from backend.chat import ValoresCartao, _supervisor, router
 
 
 class SupervisorFalso:
@@ -59,6 +59,30 @@ def _confirmar(
 
 def _texto(linhas: list[dict]) -> str:
     return "".join(linha["valor"] for linha in linhas if linha["tipo"] == "token")
+
+
+def test_valores_cartao_aceitam_configuracao_de_recorrencia():
+    valores = ValoresCartao.model_validate({
+        "inicio": "2026-12-12T10:00",
+        "fim": "2026-12-12T11:00",
+        "recurrence_config": {
+            "frequency": "WEEKLY",
+            "interval": 1,
+            "weekdays": ["SA", "SU"],
+            "until": "2027-01-30",
+        },
+    })
+
+    assert valores.model_dump(mode="json", exclude_none=True) == {
+        "inicio": "2026-12-12T10:00",
+        "fim": "2026-12-12T11:00",
+        "recurrence_config": {
+            "frequency": "WEEKLY",
+            "interval": 1,
+            "weekdays": ["SA", "SU"],
+            "until": "2027-01-30",
+        },
+    }
 
 
 def test_envia_ultima_mensagem_do_usuario_e_devolve_o_texto():

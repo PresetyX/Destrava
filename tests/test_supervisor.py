@@ -650,6 +650,71 @@ def test_recorrencia_llm_normaliza_data_final_para_a_data_pedida():
     ]
 
 
+@pytest.mark.parametrize("mudar_horario", [False, True])
+def test_cartao_de_recorrencia_aplica_dias_periodo_e_horarios_escolhidos(mudar_horario):
+    hoje = datetime.now(config.FUSO).date()
+    dias_ate_sabado = (5 - hoje.weekday()) % 7 or 7
+    inicio_original = hoje + timedelta(days=dias_ate_sabado)
+    limite_original = inicio_original + timedelta(days=30)
+    inicio = datetime.combine(inicio_original, time(10), tzinfo=config.FUSO)
+    evento = {
+        "titulo": "Fim de semana",
+        "inicio": inicio.isoformat(),
+        "fim": (inicio + timedelta(hours=1)).isoformat(),
+        "recurrence": [
+            f"RRULE:FREQ=WEEKLY;BYDAY=SA,SU;UNTIL={limite_original:%Y%m%d}"
+        ],
+    }
+    criador = simular_criador()
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        criador=criador,
+        consultar_llm=simular_llm("criar", evento),
+    )
+
+    confirmacao = supervisor.executar("Crie Fim de semana aos sábados e domingos")
+    formulario = confirmacao["formulario"]
+    assert formulario["recurrence_config"] == {
+        "frequency": "WEEKLY",
+        "interval": 1,
+        "weekdays": ["SA", "SU"],
+        "until": limite_original.isoformat(),
+    }
+
+    inicio_escolhido = inicio_original + timedelta(days=7 if mudar_horario else 0)
+    limite_escolhido = inicio_original + timedelta(days=35 if mudar_horario else 37)
+    inicio_escolhido_dt = datetime.combine(
+        inicio_escolhido, time(11 if mudar_horario else 10), tzinfo=config.FUSO
+    )
+    fim_escolhido_dt = inicio_escolhido_dt + timedelta(hours=1)
+    limite_utc = (
+        datetime.combine(limite_escolhido + timedelta(days=1), time.min, tzinfo=config.FUSO)
+        - timedelta(seconds=1)
+    ).astimezone(timezone.utc)
+    resposta = supervisor.confirmar_evento(
+        True,
+        {
+            "inicio": inicio_escolhido_dt.strftime("%Y-%m-%dT%H:%M"),
+            "fim": fim_escolhido_dt.strftime("%Y-%m-%dT%H:%M"),
+            "recurrence_config": {
+                "frequency": "WEEKLY",
+                "interval": 1,
+                "weekdays": ["SA"],
+                "until": limite_escolhido.isoformat(),
+            },
+        },
+    )
+
+    assert resposta["status"] == "sucesso"
+    enviado = criador.executar_json.call_args.args[0]
+    assert enviado["inicio"] == inicio_escolhido_dt.isoformat()
+    assert enviado["fim"] == fim_escolhido_dt.isoformat()
+    assert enviado["recurrence"] == [
+        "RRULE:FREQ=WEEKLY;BYDAY=SA;"
+        f"UNTIL={limite_utc:%Y%m%dT%H%M%SZ}"
+    ]
+
+
 def test_recorrencia_semanal_ate_26_de_dezembro_inclui_o_dia_final():
     hoje = datetime.now(config.FUSO).date()
     inicio = datetime.combine(hoje, time(10), tzinfo=config.FUSO)
@@ -972,12 +1037,68 @@ def test_edicao_encaminha_recurrence_apos_confirmacao():
 
     confirmacao = supervisor.executar("Torne a reunião semanal")
     assert confirmacao["status"] == "confirmacao"
+    assert confirmacao["formulario"]["resumo_recurrence"].startswith("Toda seg")
     resposta = supervisor.executar("sim")
 
     assert resposta["status"] == "sucesso"
     editor.executar_json.assert_called_once_with(
         {"id": "evt-recorrente", "recurrence": recurrence}
     )
+
+
+def test_edicao_recorrente_aplica_dias_e_data_final_do_cartao():
+    evento = evento_teste()
+    inicio = datetime.fromisoformat(evento["inicio"])
+    codigo_dia = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")[inicio.weekday()]
+    evento_agenda = {
+        "id": "evt-recorrente",
+        "titulo": evento["titulo"],
+        "inicio": evento["inicio"],
+        "fim": evento["fim"],
+        "tipo": "evento",
+    }
+    recurrence = [f"RRULE:FREQ=WEEKLY;BYDAY={codigo_dia}"]
+    editor = MagicMock()
+    editor.executar_json.return_value = {"status": "sucesso", "dados": {"evento": evento_agenda}}
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos([evento_agenda]),
+        editor=editor,
+        consultar_llm=simular_llm(
+            "editar",
+            {
+                "titulo_evento": "Reunião",
+                "data_evento": evento["inicio"][:10],
+                "alteracoes": {"recurrence": recurrence},
+            },
+        ),
+    )
+
+    confirmacao = supervisor.executar("Torne a reunião semanal")
+    assert confirmacao["formulario"]["recurrence_config"]["weekdays"] == [codigo_dia]
+    limite = inicio.date() + timedelta(days=14)
+    limite_utc = (
+        datetime.combine(limite + timedelta(days=1), time.min, tzinfo=config.FUSO)
+        - timedelta(seconds=1)
+    ).astimezone(timezone.utc)
+    resposta = supervisor._confirmar_operacao_evento(
+        True,
+        {
+            "inicio": inicio.strftime("%Y-%m-%dT%H:%M"),
+            "fim": datetime.fromisoformat(evento["fim"]).strftime("%Y-%m-%dT%H:%M"),
+            "recurrence_config": {
+                "frequency": "WEEKLY",
+                "interval": 1,
+                "weekdays": [codigo_dia],
+                "until": limite.isoformat(),
+            },
+        },
+    )
+
+    assert resposta["status"] == "sucesso"
+    enviado = editor.executar_json.call_args.args[0]
+    assert enviado["recurrence"] == [
+        f"RRULE:FREQ=WEEKLY;BYDAY={codigo_dia};UNTIL={limite_utc:%Y%m%dT%H%M%SZ}"
+    ]
 
 
 def test_edita_varios_eventos_com_confirmacao_individual():

@@ -20,11 +20,12 @@ e o horário entendidos, editáveis (na exclusão, só o evento), com Confirmar 
 Cancelar. "formulario": {"acao", "inicio"?, "fim"?, "tipo"? (visualizar),
 "titulo"? (criar), "evento"? e "alteracoes"? (editar/excluir), "aviso"?,
 "sobreposicoes"? (criar/editar: eventos que já ocupam parte do horário; não
-impedem, a pessoa decide), "resumo_recurrence"? (criar recorrente)}.
+impedem, a pessoa decide), "resumo_recurrence"? e "recurrence_config"?
+(criar/editar recorrente)}.
 Na edição, "inicio" e "fim" só vêm quando o horário muda.
 
-POST /chat/confirmar {"confirmado": bool, "valores"?: {"inicio", "fim"} ou
-{"data", "hora"}} é o clique em um desses botões (Confirmar/Cancelar ou Sim/Não)
+POST /chat/confirmar {"confirmado": bool, "valores"?: {"inicio", "fim",
+"recurrence_config"?} ou {"data", "hora"}} é o clique em um desses botões (Confirmar/Cancelar ou Sim/Não)
 e responde no mesmo formato NDJSON. "valores" leva o período corrigido no cartão
 ("2026-12-03T14:00", no fuso do projeto) ou, na busca, o dia e a hora opcional.
 No chat web, texto digitado nunca confirma: com uma pendência aberta, o backend
@@ -42,7 +43,7 @@ tag do Ollama por config.MODELOS_CHAT; um id desconhecido usa config.MODELO.
 import json
 import re
 import threading
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from collections.abc import Iterator
 from functools import partial
 from typing import Literal
@@ -71,24 +72,34 @@ class MensagemChat(BaseModel):
     conteudo: str
 
 
+class ValoresRecorrenciaCartao(BaseModel):
+    frequency: Literal["DAILY", "WEEKLY", "MONTHLY"]
+    interval: int = Field(default=1, ge=1)
+    weekdays: list[Literal["MO", "TU", "WE", "TH", "FR", "SA", "SU"]] = Field(
+        default_factory=list
+    )
+    until: date | None = None
+
+
 class ValoresCartao(BaseModel):
-    """Dia e horário escolhidos no cartão de confirmação.
+    """Período e recorrência escolhidos no cartão de confirmação.
 
     Consulta, criação e edição mandam "inicio" e "fim"; a busca do evento a
-    editar/excluir manda "data" e "hora" (vazia = o dia todo).
+    editar/excluir manda "data" e "hora" (vazia = o dia todo). Cartões de
+    recorrência também enviam frequency, weekdays, interval e until.
     """
 
     inicio: str | None = None
     fim: str | None = None
     data: str | None = None
     hora: str | None = None
+    recurrence_config: ValoresRecorrenciaCartao | None = None
 
     @model_validator(mode="after")
     def _periodo_ou_dia(self):
         if (self.inicio is None) != (self.fim is None) or (self.inicio is None and self.data is None):
             raise ValueError("Envie inicio e fim, ou data (e hora).")
         return self
-
 
 class ConfirmarChatRequest(BaseModel):
     confirmado: StrictBool
@@ -455,7 +466,7 @@ def chat_confirmar(corpo: ConfirmarChatRequest, request: Request) -> StreamingRe
     return StreamingResponse(
         respostas_da_confirmacao(
             _supervisor(request), corpo.confirmado,
-            corpo.valores.model_dump(exclude_none=True) if corpo.valores else None
+            corpo.valores.model_dump(mode="json", exclude_none=True) if corpo.valores else None
         ),
         media_type="application/x-ndjson",
     )
