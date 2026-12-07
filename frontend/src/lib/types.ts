@@ -226,7 +226,12 @@ export type ConfirmationForm =
       alteracoes?: { titulo?: string; descricao?: string; local?: string };
       aviso?: string | null;
     }
-  | { acao: "excluir"; evento: { titulo: string; inicio: string; fim: string }; aviso?: string | null }
+  | {
+      acao: "excluir";
+      evento: { titulo: string; inicio: string; fim: string };
+      escopo_exclusao?: "ocorrencia" | "todas" | "esta_e_seguintes";
+      aviso?: string | null;
+    }
   /**
    * Before editing or deleting: which event to look for ("Vou procurar o evento X no dia Y às H").
    * `data`: YYYY-MM-DD; `hora`: HH:MM or null (the whole day).

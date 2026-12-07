@@ -824,6 +824,8 @@ def _cartao_da_operacao(operacao: dict) -> dict:
             cartao["sobreposicoes"] = operacao.get("sobreposicoes") or []
         cartao["alteracoes"] = {campo: entrada[campo] for campo in ("titulo", "descricao", "local")
                                 if campo in entrada}
+    elif operacao["acao"] == "excluir":
+        cartao["escopo_exclusao"] = operacao["entrada"].get("escopo")
     return cartao
 
 
@@ -1754,83 +1756,183 @@ class AgenteSupervisor:
         except (KeyError, TypeError):
             return {"status": "erro", "acao": "criar", "mensagem": "O Google confirmou a criação, mas não devolveu os dados. Confira sua agenda antes de tentar novamente."}
 
-    def _confirmar_lote(self, confirmado: bool) -> dict:
-        lote = self.lote_pendente
-        self.lote_pendente = None
+    def _pedir_confirmacao_lote(self, lote: dict, aviso: str | None = None) -> dict:
+        indice = lote["indice"]
+        operacao = lote["operacoes"][indice]
         acao = lote["acao"]
-        operacoes = lote["operacoes"]
-        if not confirmado:
-            return {
-                "status": "cancelado",
-                "acao": acao,
-                "mensagem": "Operação cancelada. Nenhum evento do lote foi alterado.",
-            }
+        if acao == "criar":
+            return self._pedir_criacao(
+                operacao["entrada"],
+                aviso=aviso,
+                sobreposicoes=operacao.get("sobreposicoes"),
+                resumo_recurrence=operacao.get("resumo_recurrence"),
+            )
 
-        agente = {
-            "criar": self.criador,
-            "editar": self.editor,
-            "excluir": self.excluidor,
-        }[acao]
-        eventos: list[dict] = []
-        falhas: list[dict] = []
-        for operacao in operacoes:
-            entrada = operacao["entrada"]
-            original = operacao.get("evento", entrada)
-            titulo = original.get("titulo") or original.get("titulo_evento") or "Evento"
-            try:
-                if acao == "criar":
-                    PedidoCriacao.model_validate(entrada)
-                    if not self.verificar_disponibilidade(entrada):
-                        raise ValueError("O horário deixou de estar disponível.")
-                resposta = agente.executar_json(entrada)
-            except Exception as erro:
-                falhas.append({"titulo": titulo, "mensagem": str(erro)})
-                continue
+        formulario = _cartao_da_operacao(operacao)
+        if aviso:
+            formulario["aviso"] = aviso
+        evento = operacao["evento"]
+        inicio = datetime.fromisoformat(evento["inicio"])
+        fim = datetime.fromisoformat(evento["fim"])
+        quando = f"{inicio:%d/%m/%Y} às {inicio:%H:%M}"
+        if inicio.date() == fim.date():
+            quando += f"–{fim:%H:%M}"
+        verbo = "edição" if acao == "editar" else "exclusão"
+        return {
+            "status": "confirmacao",
+            "acao": acao,
+            "mensagem": (
+                f"Confirma a {verbo} de '{evento['titulo']}' em {quando}? "
+                "Confira os dados no cartão e confirme."
+            ),
+            "formulario": formulario,
+        }
 
-            if not isinstance(resposta, dict) or resposta.get("status") != "sucesso":
-                detalhe = resposta.get("erro") if isinstance(resposta, dict) else None
-                mensagem = (
-                    detalhe.get("mensagem")
-                    if isinstance(detalhe, dict)
-                    else "Falha desconhecida."
-                )
-                falhas.append({"titulo": titulo, "mensagem": mensagem})
-                continue
+    def _avancar_lote(self, lote: dict, evento_processado: dict | None = None) -> dict:
+        if evento_processado is not None:
+            lote["eventos"].append(evento_processado)
+        lote["indice"] += 1
+        if lote["indice"] < len(lote["operacoes"]):
+            self.lote_pendente = lote
+            return self._pedir_confirmacao_lote(lote)
 
-            if acao == "excluir":
-                evento = operacao["evento"]
-            else:
-                dados = resposta.get("dados")
-                evento = dados.get("evento") if isinstance(dados, dict) else None
-                if not isinstance(evento, dict):
-                    falhas.append({
-                        "titulo": titulo,
-                        "mensagem": "A API não devolveu os dados do evento.",
-                    })
-                    continue
-            eventos.append(evento)
+        self.lote_pendente = None
+        eventos = lote["eventos"]
+        falhas = lote["falhas"]
+        cancelados = lote["cancelados"]
+        total = len(lote["operacoes"])
+        if eventos and (falhas or cancelados):
+            status = "parcial"
+        elif eventos:
+            status = "sucesso"
+        elif cancelados and not falhas:
+            status = "cancelado"
+        else:
+            status = "erro"
 
-        total = len(operacoes)
-        concluidos = len(eventos)
-        if falhas:
-            status = "parcial" if eventos else "erro"
-            mensagem = (
-                f"{concluidos} de {total} eventos foram processados; "
-                f"{len(falhas)} falharam: "
-                + "; ".join(
+        verbos = {"criar": "criados", "editar": "editados", "excluir": "excluídos"}
+        if status == "sucesso":
+            mensagem = f"{len(eventos)} eventos {verbos[lote['acao']]} com sucesso."
+        elif status == "cancelado":
+            mensagem = f"Nenhum evento foi alterado; {len(cancelados)} cancelados."
+        else:
+            processados = len(eventos) + len(falhas)
+            mensagem = f"{processados} de {total} eventos processados."
+            if cancelados:
+                mensagem += f" {len(cancelados)} não foram confirmados."
+            if falhas:
+                mensagem += " Falhas: " + "; ".join(
                     f"{falha['titulo']}: {falha['mensagem']}" for falha in falhas
                 )
-            )
-        else:
-            status = "sucesso"
-            verbo = {"criar": "criados", "editar": "editados", "excluir": "excluídos"}[acao]
-            mensagem = f"{concluidos} eventos {verbo} com sucesso."
         return {
             "status": status,
-            "acao": acao,
+            "acao": lote["acao"],
             "mensagem": mensagem,
-            "dados": {"eventos": eventos, "falhas": falhas},
+            "dados": {"eventos": eventos, "falhas": falhas, "cancelados": cancelados},
         }
+
+    def _confirmar_lote(
+        self, confirmado: bool, valores: dict | None = None
+    ) -> dict:
+        lote = self.lote_pendente
+        if not isinstance(lote, dict):
+            return {"status": "erro", "acao": "confirmar", "mensagem": "Não há lote aguardando confirmação."}
+
+        operacao = lote["operacoes"][lote["indice"]]
+        acao = lote["acao"]
+        original = operacao.get("evento", operacao["entrada"])
+        titulo = original.get("titulo") or original.get("titulo_evento") or "Evento"
+        if not confirmado:
+            lote["cancelados"].append({"titulo": titulo})
+            return self._avancar_lote(lote)
+
+        entrada = operacao["entrada"]
+        if acao == "criar" and valores:
+            corrigido, motivo = self._evento_corrigido(entrada, valores)
+            if motivo:
+                return self._pedir_confirmacao_lote(lote, aviso=motivo)
+            entrada = operacao["entrada"] = corrigido
+        elif acao == "editar" and valores:
+            try:
+                inicio, fim = _horarios_do_cartao(valores)
+                if inicio <= datetime.now(config.FUSO):
+                    raise ValueError("Esse horário já passou.")
+                if not _horario_acordado(inicio, fim):
+                    raise ValueError(
+                        f"Esse horário cai no seu sono ({config.HORARIO_DORMIR:%H:%M} às "
+                        f"{config.HORARIO_ACORDAR:%H:%M})."
+                    )
+                entrada = PedidoEdicao.model_validate(
+                    {**entrada, "inicio": inicio.isoformat(), "fim": fim.isoformat()}
+                ).model_dump(mode="json", exclude_none=True)
+                operacao["entrada"] = entrada
+            except ValidationError as erro:
+                aviso = erro.errors()[0].get("msg", "Dados inválidos.").removeprefix("Value error, ")
+                return self._pedir_confirmacao_lote(lote, aviso=aviso)
+            except ValueError as erro:
+                return self._pedir_confirmacao_lote(lote, aviso=str(erro))
+
+        if acao == "editar":
+            inicio = entrada.get("inicio", operacao["evento"]["inicio"])
+            fim = entrada.get("fim", operacao["evento"]["fim"])
+            conflitos = self.sobreposicoes(
+                inicio, fim, ignorar_id=operacao["evento"]["id"]
+            )
+            conflitos = conflitos or []
+            if any(
+                conflito not in (operacao.get("sobreposicoes") or [])
+                for conflito in conflitos
+            ):
+                operacao["entrada"] = entrada
+                operacao["sobreposicoes"] = conflitos
+                return self._pedir_confirmacao_lote(lote)
+        elif acao == "criar":
+            conflitos = self.sobreposicoes(entrada["inicio"], entrada["fim"])
+            if conflitos is None:
+                lote["falhas"].append({
+                    "titulo": titulo,
+                    "mensagem": "Não consegui consultar sua agenda para esse horário.",
+                })
+                return self._avancar_lote(lote)
+            if any(
+                conflito not in (operacao.get("sobreposicoes") or [])
+                for conflito in conflitos
+            ):
+                operacao["entrada"] = entrada
+                operacao["sobreposicoes"] = conflitos
+                return self._pedir_confirmacao_lote(lote)
+
+        agente = {"criar": self.criador, "editar": self.editor, "excluir": self.excluidor}[acao]
+        try:
+            if acao == "criar":
+                PedidoCriacao.model_validate(entrada)
+            resposta = agente.executar_json(entrada)
+        except Exception as erro:
+            lote["falhas"].append({"titulo": titulo, "mensagem": str(erro)})
+            return self._avancar_lote(lote)
+
+        if not isinstance(resposta, dict) or resposta.get("status") != "sucesso":
+            detalhe = resposta.get("erro") if isinstance(resposta, dict) else None
+            mensagem = (
+                detalhe.get("mensagem")
+                if isinstance(detalhe, dict)
+                else "Falha desconhecida."
+            )
+            lote["falhas"].append({"titulo": titulo, "mensagem": mensagem})
+            return self._avancar_lote(lote)
+
+        if acao == "excluir":
+            evento = operacao["evento"]
+        else:
+            dados = resposta.get("dados")
+            evento = dados.get("evento") if isinstance(dados, dict) else None
+            if not isinstance(evento, dict):
+                lote["falhas"].append({
+                    "titulo": titulo,
+                    "mensagem": "A API não devolveu os dados do evento.",
+                })
+                return self._avancar_lote(lote)
+        return self._avancar_lote(lote, evento)
 
     def _preparar_criacoes(self, dados: dict | None, pedido: str) -> dict:
         if not isinstance(dados, dict):
@@ -2047,25 +2149,35 @@ class AgenteSupervisor:
                         f"{config.HORARIO_ACORDAR:%H:%M}). Nenhum evento foi criado."
                     ),
                 }
-            if not em_lote:
-                conflitos = self.sobreposicoes(evento["inicio"], evento["fim"])
-                if conflitos is None:
-                    return {
-                        "status": "erro",
-                        "acao": "criar",
-                        "mensagem": "Não consegui consultar sua agenda para esse horário. Nenhum evento foi criado.",
-                    }
-                sobreposicoes_criacao = conflitos
-            elif not self.verificar_disponibilidade(evento):
+            conflitos = self.sobreposicoes(evento["inicio"], evento["fim"])
+            if conflitos is None:
                 return {
                     "status": "erro",
                     "acao": "criar",
-                    "mensagem": (
-                        f"Não consegui confirmar como livre o horário de "
-                        f"'{evento['titulo']}' em {inicio:%d/%m/%Y}, "
-                        f"das {inicio:%H:%M} às {fim:%H:%M}. Nenhum evento foi criado."
-                    ),
+                    "mensagem": "Não consegui consultar sua agenda para esse horário. Nenhum evento foi criado.",
                 }
+            if em_lote:
+                evento["_sobreposicoes"] = conflitos
+                dias_inteiros = self._dias_inteiros_no_periodo(inicio, fim)
+                if dias_inteiros:
+                    titulos_dia_inteiro = {
+                        dia["titulo"] for dia in dias_inteiros
+                    }
+                    outros_conflitos = [
+                        conflito for conflito in conflitos
+                        if conflito.get("titulo") not in titulos_dia_inteiro
+                    ]
+                    if outros_conflitos:
+                        return {
+                            "status": "erro",
+                            "acao": "criar",
+                            "mensagem": (
+                                f"O horário de '{evento['titulo']}' também se sobrepõe "
+                                "a outro compromisso. Nenhum evento do lote foi criado."
+                            ),
+                        }
+            else:
+                sobreposicoes_criacao = conflitos
             if resumo_recurrence:
                 evento["_resumo_recurrence"] = resumo_recurrence
             eventos.append(evento)
@@ -2125,26 +2237,23 @@ class AgenteSupervisor:
             )
 
         operacoes = []
-        resumos = []
         for evento in eventos:
             resumo_recurrence = evento.pop("_resumo_recurrence", None)
-            operacoes.append({"entrada": evento})
-            inicio = datetime.fromisoformat(evento["inicio"])
-            fim = datetime.fromisoformat(evento["fim"])
-            quando = (
-                resumo_recurrence
-                or f"{inicio:%d/%m/%Y}, {inicio:%H:%M}–{fim:%H:%M}"
-            )
-            resumos.append(f"'{evento['titulo']}' ({quando})")
-        self.lote_pendente = {"acao": "criar", "operacoes": operacoes}
-        return {
-            "status": "confirmacao",
+            sobreposicoes = evento.pop("_sobreposicoes", [])
+            operacoes.append({
+                "entrada": evento,
+                "resumo_recurrence": resumo_recurrence,
+                "sobreposicoes": sobreposicoes,
+            })
+        self.lote_pendente = {
             "acao": "criar",
-            "mensagem": (
-                f"Confirma a criação de {len(operacoes)} eventos? "
-                f"{'; '.join(resumos)}. Responda 'sim' ou 'não'."
-            ),
+            "operacoes": operacoes,
+            "indice": 0,
+            "eventos": [],
+            "falhas": [],
+            "cancelados": [],
         }
+        return self._pedir_confirmacao_lote(self.lote_pendente)
     def _evento_corrigido(self, evento: dict, valores: dict) -> tuple[dict, str | None]:
         """O evento com o dia e o horário do cartão, ou o motivo de não servir."""
         try:
@@ -2494,7 +2603,15 @@ class AgenteSupervisor:
                 if escopo == "todas":
                     ids_exclusao_total.add(entrada["id"])
 
-            operacoes.append({"entrada": entrada, "evento": evento})
+            operacao = {"acao": acao, "entrada": entrada, "evento": evento}
+            if acao == "editar" and ({"inicio", "fim"} & set(alteracoes or {})):
+                inicio = entrada.get("inicio", evento["inicio"])
+                fim = entrada.get("fim", evento["fim"])
+                conflitos = self.sobreposicoes(
+                    inicio, fim, ignorar_id=evento["id"]
+                )
+                operacao["sobreposicoes"] = conflitos or []
+            operacoes.append(operacao)
 
         if alvos_recorrentes_sem_escopo:
             self.exclusao_recorrente_pendente = {"eventos": itens}
@@ -2512,30 +2629,15 @@ class AgenteSupervisor:
                 ],
             }
 
-        resumos = []
-        for operacao in operacoes:
-            evento = operacao["evento"]
-            inicio = datetime.fromisoformat(evento["inicio"])
-            resumo = f"'{evento['titulo']}' em {inicio:%d/%m/%Y} às {inicio:%H:%M}"
-            if acao == "excluir":
-                rotulos = {
-                    "ocorrencia": "só esta ocorrência",
-                    "todas": "toda a série",
-                    "esta_e_seguintes": "esta e as seguintes",
-                }
-                resumo += f" ({rotulos[operacao['entrada']['escopo']]})"
-            resumos.append(resumo)
-
-        self.lote_pendente = {"acao": acao, "operacoes": operacoes}
-        nome_acao = {"editar": "edição", "excluir": "exclusão"}[acao]
-        return {
-            "status": "confirmacao",
+        self.lote_pendente = {
             "acao": acao,
-            "mensagem": (
-                f"Confirma a {nome_acao} de {len(operacoes)} eventos? "
-                f"{'; '.join(resumos)}. Responda 'sim' ou 'não'."
-            ),
+            "operacoes": operacoes,
+            "indice": 0,
+            "eventos": [],
+            "falhas": [],
+            "cancelados": [],
         }
+        return self._pedir_confirmacao_lote(self.lote_pendente)
 
     def _preparar_operacao_evento(
         self, acao: str, dados: dict | None, pedido: str = ""

@@ -11,14 +11,14 @@ O Supervisor é a porta de entrada do chat. Ele recebe o pedido em texto livre, 
 | Pedido | Ação (`acao`) | O que acontece |
 |---|---|---|
 | Consultar a agenda ("o que tenho livre?" / "o que tenho agendado?" / "há conflitos?") | `visualizar` | Escolhe horários livres, eventos marcados ou sobreposições conforme o pedido; uma data sem horário consulta o dia inteiro |
-| Criar um ou mais eventos | `criar` | A LLM interpreta linguagem natural e retorna a recorrência em RRULE; o Supervisor valida frequência, dias, intervalo e data final antes de criar. Cria eventos independentes em várias datas ou uma série diária, semanal ou mensal, mostra o resumo e pede confirmação |
-| Editar um ou mais eventos | `editar` | Localiza cada evento pelo título e data originais, mostra o resumo do lote e pede uma confirmação única. A recorrência pode ser alterada com linhas RFC 5545 |
-| Excluir um ou mais eventos | `excluir` | Localiza cada evento pelo título e data originais. Para ocorrências recorrentes, pergunta por botões se o escopo não foi informado; em seguida pede uma confirmação única para o lote |
+| Criar um ou mais eventos | `criar` | A LLM interpreta linguagem natural e retorna a recorrência em RRULE; o Supervisor valida frequência, dias, intervalo e data final antes de criar. Para lotes, mostra um cartão editável com data e horário de cada evento, em sequência; eventos recorrentes também mostram o resumo da repetição |
+| Editar um ou mais eventos | `editar` | Localiza cada evento pelo título e data originais e mostra, em sequência, um cartão com a data e duração atuais e as alterações propostas. A recorrência pode ser alterada com linhas RFC 5545 |
+| Excluir um ou mais eventos | `excluir` | Localiza cada evento pelo título e data originais e pede confirmação individual mostrando data e duração. Para ocorrências recorrentes, pergunta por botões se o escopo não foi informado e mostra o escopo no cartão |
 | Pedido de projeto | `planejar` | O Supervisor não planeja: devolve `status: "indisponivel"` com `acao: "planejar"`, e quem chamou encaminha o texto ao Planejador (no chat web, `backend/chat.py` emite `pedir_projeto`; no `cli.py`, a opção 5 chama o fluxo da opção 4). O agendamento do plano usa `preparar_agendamento` e `confirmar_agendamento` (abaixo), pelas rotas `POST /projetos/agendar` e `/confirmar` ou pela CLI |
 | Pedido incompleto | `esclarecer` | Devolve uma pergunta ao usuário |
 | Fora do escopo | `fora_escopo` | O Supervisor responde "Não entendi. Você quer criar um evento, visualizar sua agenda ou planejar um projeto?" e a próxima mensagem segue o roteamento normal |
 
-O Supervisor interpreta só a **última mensagem** (sem histórico) e guarda **uma** confirmação pendente por vez (`evento_pendente`, `operacao_pendente`, `lote_pendente` ou `cronograma_pendente`), além de um esclarecimento de escopo pendente para exclusão recorrente (`exclusao_recorrente_pendente`). Edição e exclusão exigem título e data de início originais; se houver mais de um evento com o mesmo título na data, o usuário informa também o horário de início. Lotes pedem uma confirmação única; se alguma mutação falhar, as demais continuam e a resposta informa sucessos e falhas. Para visualizar conflitos, ele lista os eventos envolvidos e o intervalo de sobreposição. Por isso o backend mantém uma instância por processo, com lock: uso local, uma pessoa por backend.
+O Supervisor interpreta só a **última mensagem** (sem histórico) e guarda **uma** confirmação pendente por vez (`evento_pendente`, `operacao_pendente`, `lote_pendente` ou `cronograma_pendente`), além de um esclarecimento de escopo pendente para exclusão recorrente (`exclusao_recorrente_pendente`). Edição e exclusão exigem título e data de início originais; se houver mais de um evento com o mesmo título na data, o usuário informa também o horário de início. Lotes apresentam um cartão por evento, em sequência; cancelar um cartão pula somente aquele evento. Se alguma mutação falhar, as demais continuam e a resposta final informa sucessos, falhas e itens não confirmados. Para visualizar conflitos, ele lista os eventos envolvidos e o intervalo de sobreposição. Por isso o backend mantém uma instância por processo, com lock: uso local, uma pessoa por backend.
 
 ## Resposta
 
@@ -26,7 +26,7 @@ Dicionário com `status`, `acao`, `mensagem` e, quando há, `dados`. No agendame
 
 | `status` | Significado |
 |---|---|
-| `sucesso`, `parcial` | Executado (`parcial`: parte dos eventos de um plano foi criada) |
+| `sucesso`, `parcial` | Executado (`parcial`: alguns eventos do lote foram cancelados ou falharam; ou parte de um plano foi criada) |
 | `confirmacao` | Aguardando "sim" ou "não" |
 | `esclarecimento` | Faltou informação; `mensagem` traz a pergunta e, quando aplicável, `quick_replies` com as opções de botões |
 | `cancelado` | O usuário respondeu "não"; nada foi criado |
@@ -74,6 +74,6 @@ Os testes simulam o Google e o Ollama. Scripts manuais (precisam do Ollama): `py
 - Não guarda histórico nem mais de uma confirmação pendente.
 - Edição e exclusão localizam pelo título e data informados; correspondências incertas pedem esclarecimento, nunca executam automaticamente.
 - A exclusão “esta e as seguintes” encurta RRULE e filtra RDATE na série; regra com `COUNT` é recusada explicitamente para evitar alterar a série de forma incorreta.
-- Para eventos em várias datas, o chat confirma o lote uma vez e emite uma ação de agenda por evento concluído. Uma recorrência semanal com vários dias começa na primeira ocorrência listada na data inicial ou depois dela.
+- Para eventos em várias datas, o chat confirma cada evento no seu próprio cartão e emite uma ação de agenda por evento concluído após o lote. Uma recorrência semanal com vários dias começa na primeira ocorrência listada na data inicial ou depois dela.
 - A RRULE estruturada pela LLM tem prioridade sobre o parser determinístico, que continua como fallback. O Supervisor rejeita campos não suportados e gera o `UNTIL` canônico a partir da data final informada, incluindo o dia inteiro no fuso local.
 - O LLM pequeno pode errar a interpretação: depois da interpretação, o Supervisor valida por código (`PedidoCriacao`, data futura, horário de sono e agenda livre) e sempre pede confirmação antes de criar.

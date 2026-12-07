@@ -216,7 +216,7 @@ def respostas_da_confirmacao(
         pendente = _acao_pendente(supervisor)
         try:
             if getattr(supervisor, "lote_pendente", None) is not None:
-                resposta = supervisor._confirmar_lote(confirmado)
+                resposta = supervisor._confirmar_lote(confirmado, valores)
             elif pendente == "buscar":
                 resposta = supervisor.confirmar_busca(confirmado, valores)
             elif pendente == "visualizar":
@@ -347,7 +347,18 @@ def texto_do_cartao(formulario: dict) -> str:
             texto = f"Vou editar **{titulo}**. Confira as mudanças abaixo e confirme."
     else:
         titulo = (formulario.get("evento") or {}).get("titulo")
-        texto = f"Vou excluir **{titulo}**. Confira o evento abaixo e confirme."
+        escopos = {
+            "ocorrencia": "somente esta ocorrência de",
+            "todas": "todas as ocorrências da série de",
+            "esta_e_seguintes": "esta ocorrência e as seguintes de",
+        }
+        escopo = escopos.get(formulario.get("escopo_exclusao"), "")
+        texto = (
+            f"Vou excluir {escopo} **{titulo}**."
+            if escopo
+            else f"Vou excluir **{titulo}**."
+        )
+        texto += " Confira o evento abaixo e confirme."
     # O que foi corrigido no cartão não serviu: o cartão volta, com o motivo em destaque nele.
     if formulario.get("aviso"):
         return "Esse dia ou horário não deu certo. Confira o motivo no cartão abaixo e ajuste."

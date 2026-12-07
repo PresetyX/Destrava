@@ -390,7 +390,7 @@ def test_criacao_recorrente_preserva_as_linhas_ate_confirmacao():
     criador.executar_json.assert_called_once_with(evento)
 
 
-def test_cria_eventos_independentes_em_lote_apos_uma_confirmacao():
+def test_cria_eventos_independentes_em_lote_com_cartao_por_evento():
     hoje = datetime.now(config.FUSO).date()
     datas = [hoje + timedelta(days=2), hoje + timedelta(days=3)]
     eventos = [
@@ -420,13 +420,124 @@ def test_cria_eventos_independentes_em_lote_apos_uma_confirmacao():
         "das 18h às 19h"
     )
     assert confirmacao["status"] == "confirmacao"
-    assert "2 eventos" in confirmacao["mensagem"]
+    assert confirmacao["formulario"]["acao"] == "criar"
+    assert confirmacao["formulario"]["inicio"] == eventos[0]["inicio"]
     criador.executar_json.assert_not_called()
 
-    resposta = supervisor.executar("sim")
+    inicio_corrigido = datetime.combine(
+        datas[0], time(19), tzinfo=config.FUSO
+    ).isoformat()
+    fim_corrigido = datetime.combine(
+        datas[0], time(20), tzinfo=config.FUSO
+    ).isoformat()
+    proxima = supervisor._confirmar_lote(
+        True, {"inicio": inicio_corrigido, "fim": fim_corrigido}
+    )
+    assert proxima["status"] == "confirmacao"
+    assert proxima["formulario"]["inicio"] == eventos[1]["inicio"]
+    assert criador.executar_json.call_count == 1
+
+    resposta = supervisor._confirmar_lote(True)
     assert resposta["status"] == "sucesso"
     assert len(resposta["dados"]["eventos"]) == 2
     assert criador.executar_json.call_count == 2
+    assert criador.executar_json.call_args_list[0].args[0]["inicio"] == inicio_corrigido
+    assert criador.executar_json.call_args_list[0].args[0]["fim"] == fim_corrigido
+
+
+def test_cancelar_evento_do_lote_pula_para_o_proximo_cartao():
+    hoje = datetime.now(config.FUSO).date()
+    eventos = [
+        {
+            "titulo": f"Evento {indice + 1}",
+            "inicio": datetime.combine(hoje + timedelta(days=indice + 1), time(10), tzinfo=config.FUSO).isoformat(),
+            "fim": datetime.combine(hoje + timedelta(days=indice + 1), time(11), tzinfo=config.FUSO).isoformat(),
+        }
+        for indice in range(2)
+    ]
+    criador = simular_criador()
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        criador=criador,
+        consultar_llm=simular_llm("criar", {"eventos": eventos}),
+    )
+    supervisor.executar("Crie dois eventos")
+
+    proxima = supervisor._confirmar_lote(False)
+    assert proxima["status"] == "confirmacao"
+    assert proxima["formulario"]["titulo"] == "Evento 2"
+    assert criador.executar_json.call_count == 0
+
+    resposta = supervisor._confirmar_lote(True)
+    assert resposta["status"] == "parcial"
+    assert criador.executar_json.call_count == 1
+
+
+def test_edita_lote_com_cartao_individual_para_cada_evento():
+    hoje = datetime.now(config.FUSO).date()
+    dias = [hoje + timedelta(days=2), hoje + timedelta(days=3)]
+    eventos_agenda = [
+        {
+            "id": f"evt-{indice}",
+            "titulo": f"Evento {indice}",
+            "inicio": datetime.combine(dia, time(10), tzinfo=config.FUSO).isoformat(),
+            "fim": datetime.combine(dia, time(11), tzinfo=config.FUSO).isoformat(),
+            "tipo": "evento",
+        }
+        for indice, dia in enumerate(dias, start=1)
+    ]
+    alteracoes = [
+        {
+            "inicio": datetime.combine(dia, time(12), tzinfo=config.FUSO).isoformat(),
+            "fim": datetime.combine(dia, time(13), tzinfo=config.FUSO).isoformat(),
+        }
+        for dia in dias
+    ]
+    pedido = {
+        "eventos": [
+            {
+                "titulo_evento": evento["titulo"],
+                "data_evento": dia.isoformat(),
+                "alteracoes": alteracao,
+            }
+            for evento, dia, alteracao in zip(eventos_agenda, dias, alteracoes)
+        ]
+    }
+    editor = MagicMock()
+    editor.executar_json.side_effect = lambda entrada: {
+        "status": "sucesso",
+        "dados": {"evento": {**eventos_agenda[int(entrada["id"][-1]) - 1], **entrada}},
+    }
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos(eventos_agenda),
+        editor=editor,
+        consultar_llm=simular_llm("editar", pedido),
+    )
+
+    confirmacao = supervisor.executar("Edite dois eventos")
+    assert confirmacao["formulario"]["acao"] == "editar"
+    assert confirmacao["formulario"]["inicio"] == alteracoes[0]["inicio"]
+    assert confirmacao["formulario"]["fim"] == alteracoes[0]["fim"]
+
+    proxima = supervisor._confirmar_lote(True)
+    assert proxima["status"] == "confirmacao"
+    assert proxima["formulario"]["evento"]["inicio"] == eventos_agenda[1]["inicio"]
+    assert proxima["formulario"]["inicio"] == alteracoes[1]["inicio"]
+    assert editor.executar_json.call_count == 1
+
+    inicio_corrigido = datetime.combine(
+        dias[1], time(14), tzinfo=config.FUSO
+    ).isoformat()
+    fim_corrigido = datetime.combine(
+        dias[1], time(15), tzinfo=config.FUSO
+    ).isoformat()
+    resposta = supervisor._confirmar_lote(
+        True, {"inicio": inicio_corrigido, "fim": fim_corrigido}
+    )
+    assert resposta["status"] == "sucesso"
+    assert editor.executar_json.call_count == 2
+    assert editor.executar_json.call_args_list[1].args[0]["inicio"] == inicio_corrigido
+    assert editor.executar_json.call_args_list[1].args[0]["fim"] == fim_corrigido
 
 
 def test_recorrencia_semanal_ajusta_inicio_ao_primeiro_dia_escolhido():
@@ -869,7 +980,7 @@ def test_edicao_encaminha_recurrence_apos_confirmacao():
     )
 
 
-def test_edita_varios_eventos_com_uma_confirmacao():
+def test_edita_varios_eventos_com_confirmacao_individual():
     hoje = datetime.now(config.FUSO).date()
     dias = [hoje + timedelta(days=2), hoje + timedelta(days=3)]
     eventos_agenda = [
@@ -910,8 +1021,14 @@ def test_edita_varios_eventos_com_uma_confirmacao():
         f"Mude as reuniões dos dias {dias[0]:%d/%m} e {dias[1]:%d/%m}"
     )
     assert confirmacao["status"] == "confirmacao"
-    assert "2 eventos" in confirmacao["mensagem"]
+    assert confirmacao["formulario"]["acao"] == "editar"
+    assert confirmacao["formulario"]["evento"]["inicio"] == eventos_agenda[0]["inicio"]
     editor.executar_json.assert_not_called()
+
+    proxima = supervisor.executar("sim")
+    assert proxima["status"] == "confirmacao"
+    assert proxima["formulario"]["evento"]["inicio"] == eventos_agenda[1]["inicio"]
+    assert editor.executar_json.call_count == 1
 
     resposta = supervisor.executar("sim")
     assert resposta["status"] == "sucesso"
@@ -1024,7 +1141,15 @@ def test_exclui_lote_com_escopo_recorrente_por_botao_e_continua_apos_falha():
 
     confirmacao = supervisor.executar("Todas as ocorrências")
     assert confirmacao["status"] == "confirmacao"
+    assert confirmacao["formulario"]["acao"] == "excluir"
+    assert confirmacao["formulario"]["evento"]["inicio"] == eventos_agenda[0]["inicio"]
+    assert confirmacao["formulario"]["escopo_exclusao"] == "todas"
     excluidor.executar_json.assert_not_called()
+
+    proxima = supervisor.executar("sim")
+    assert proxima["status"] == "confirmacao"
+    assert proxima["formulario"]["evento"]["inicio"] == eventos_agenda[1]["inicio"]
+    assert excluidor.executar_json.call_count == 1
 
     resposta = supervisor.executar("sim")
     assert resposta["status"] == "parcial"

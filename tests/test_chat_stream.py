@@ -43,8 +43,15 @@ def _conversar(cliente: TestClient, *mensagens: tuple[str, str]) -> list[dict]:
     return [json.loads(linha) for linha in resposta.text.splitlines() if linha.strip()]
 
 
-def _confirmar(cliente: TestClient, confirmado: bool = True) -> list[dict]:
-    resposta = cliente.post("/chat/confirmar", json={"confirmado": confirmado})
+def _confirmar(
+    cliente: TestClient,
+    confirmado: bool = True,
+    valores: dict | None = None,
+) -> list[dict]:
+    corpo = {"confirmado": confirmado}
+    if valores is not None:
+        corpo["valores"] = valores
+    resposta = cliente.post("/chat/confirmar", json=corpo)
     assert resposta.status_code == 200
     assert resposta.headers["content-type"].startswith("application/x-ndjson")
     return [json.loads(linha) for linha in resposta.text.splitlines() if linha.strip()]
@@ -154,8 +161,28 @@ def test_confirmacao_do_chat_executa_lote_pendente(monkeypatch):
         cliente,
         ("usuario", f"Crie Teste em {datas[0]:%d/%m} e {datas[1]:%d/%m}, das 10h às 11h"),
     )
-    assert {"tipo": "pedir_confirmacao"} in previa
+    primeira_forma = next(
+        linha["formulario"] for linha in previa if linha["tipo"] == "pedir_formulario"
+    )
+    assert primeira_forma["acao"] == "criar"
+    assert primeira_forma["inicio"] == eventos[0]["inicio"]
     criador.executar_json.assert_not_called()
+
+    inicio_corrigido = datetime.combine(
+        datas[0], datetime.min.time(), tzinfo=config.FUSO
+    ).replace(hour=11).isoformat()
+    fim_corrigido = datetime.combine(
+        datas[0], datetime.min.time(), tzinfo=config.FUSO
+    ).replace(hour=12).isoformat()
+    proxima = _confirmar(
+        cliente, valores={"inicio": inicio_corrigido, "fim": fim_corrigido}
+    )
+    assert not [linha for linha in proxima if linha["tipo"] == "acao_agenda"]
+    segunda_forma = next(
+        linha["formulario"] for linha in proxima if linha["tipo"] == "pedir_formulario"
+    )
+    assert segunda_forma["inicio"] == eventos[1]["inicio"]
+    assert criador.executar_json.call_count == 1
 
     linhas = _confirmar(cliente)
     assert len([linha for linha in linhas if linha["tipo"] == "acao_agenda"]) == 2
