@@ -86,6 +86,18 @@ def _acoes_agenda(resposta: dict) -> list[tuple[str, dict]]:
         return []
     dados = resposta.get("dados")
     acao = resposta.get("acao")
+    eventos = dados.get("eventos") if isinstance(dados, dict) else None
+    acao_frontend = {
+        "criar": "created",
+        "editar": "updated",
+        "excluir": "deleted",
+    }.get(acao)
+    if acao_frontend and isinstance(eventos, list):
+        return [
+            (acao_frontend, evento)
+            for evento in eventos
+            if isinstance(evento, dict) and evento.get("id")
+        ]
     if acao == "criar" and isinstance(dados, dict) and dados.get("id"):
         return [("created", dados)]
     if acao == "editar" and isinstance(dados, dict) and isinstance(dados.get("evento"), dict):
@@ -126,6 +138,9 @@ def respostas_do_supervisor(
 
 def _acao_pendente(supervisor: AgenteSupervisor) -> str | None:
     """Ação que espera um Sim ou Não, se houver."""
+    lote = getattr(supervisor, "lote_pendente", None)
+    if isinstance(lote, dict) and lote.get("acao") in ("criar", "editar", "excluir"):
+        return lote["acao"]
     if getattr(supervisor, "evento_pendente", None) is not None:
         return "criar"
     operacao = getattr(supervisor, "operacao_pendente", None)
@@ -139,12 +154,25 @@ def _acao_pendente(supervisor: AgenteSupervisor) -> str | None:
 def respostas_da_confirmacao(supervisor: AgenteSupervisor, confirmado: bool) -> Iterator[str]:
     """Executa o clique em Sim ou Não e devolve as linhas NDJSON da resposta."""
     if confirmado:
-        yield _linha({"tipo": "status", "valor": "Criando no Google Agenda…"})
+        mensagens = {
+            "criar": "Criando eventos no Google Agenda…",
+            "editar": "Atualizando eventos no Google Agenda…",
+            "excluir": "Excluindo eventos do Google Agenda…",
+            "planejar": "Criando eventos do cronograma…",
+        }
+        yield _linha({
+            "tipo": "status",
+            "valor": mensagens.get(
+                _acao_pendente(supervisor), "Atualizando o Google Agenda…"
+            ),
+        })
 
     with _lock:
         pendente = _acao_pendente(supervisor)
         try:
-            if pendente == "criar":
+            if getattr(supervisor, "lote_pendente", None) is not None:
+                resposta = supervisor._confirmar_lote(confirmado)
+            elif pendente == "criar":
                 resposta = supervisor.confirmar_evento(confirmado)
             elif pendente in ("editar", "excluir"):
                 resposta = supervisor._confirmar_operacao_evento(confirmado)
@@ -218,6 +246,7 @@ def zerar_supervisor(supervisor: AgenteSupervisor) -> None:
     supervisor.evento_pendente = None
     supervisor.cronograma_pendente = None
     supervisor.operacao_pendente = None
+    supervisor.lote_pendente = None
     supervisor.exclusao_recorrente_pendente = None
 
 

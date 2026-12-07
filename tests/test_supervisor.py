@@ -6,7 +6,7 @@ Não acessam o Google Calendar nem executam o Ollama.
 """
 
 import json
-from datetime import datetime, timedelta, time
+from datetime import date, datetime, timedelta, time, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -390,6 +390,195 @@ def test_criacao_recorrente_preserva_as_linhas_ate_confirmacao():
     criador.executar_json.assert_called_once_with(evento)
 
 
+def test_cria_eventos_independentes_em_lote_apos_uma_confirmacao():
+    hoje = datetime.now(config.FUSO).date()
+    datas = [hoje + timedelta(days=2), hoje + timedelta(days=3)]
+    eventos = [
+        {
+            "titulo": "Teste",
+            "inicio": datetime.combine(dia, time(18), tzinfo=config.FUSO).isoformat(),
+            "fim": datetime.combine(dia, time(19), tzinfo=config.FUSO).isoformat(),
+        }
+        for dia in datas
+    ]
+    criador = MagicMock()
+    criador.executar_json.side_effect = [
+        {
+            "status": "sucesso",
+            "dados": {"evento": {"id": f"evt-{i}", **evento}},
+        }
+        for i, evento in enumerate(eventos, start=1)
+    ]
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        criador=criador,
+        consultar_llm=simular_llm("criar", {"eventos": eventos}),
+    )
+
+    confirmacao = supervisor.executar(
+        f"Crie Teste nos dias {datas[0]:%d/%m/%Y} e {datas[1]:%d/%m/%Y}, "
+        "das 18h às 19h"
+    )
+    assert confirmacao["status"] == "confirmacao"
+    assert "2 eventos" in confirmacao["mensagem"]
+    criador.executar_json.assert_not_called()
+
+    resposta = supervisor.executar("sim")
+    assert resposta["status"] == "sucesso"
+    assert len(resposta["dados"]["eventos"]) == 2
+    assert criador.executar_json.call_count == 2
+
+
+def test_recorrencia_semanal_ajusta_inicio_ao_primeiro_dia_escolhido():
+    hoje = datetime.now(config.FUSO).date()
+    inicio_janela = date(hoje.year, 12, 31)
+    if inicio_janela <= hoje:
+        inicio_janela = date(hoje.year + 1, 12, 31)
+    inicio = datetime.combine(inicio_janela, time(10), tzinfo=config.FUSO)
+    evento = {
+        "titulo": "Fim de semana",
+        "inicio": inicio.isoformat(),
+        "fim": (inicio + timedelta(hours=1)).isoformat(),
+    }
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        consultar_llm=simular_llm("criar", evento),
+    )
+
+    resposta = supervisor.executar(
+        "Crie um evento todo sábado e domingo a partir do dia 31/12 "
+        "até dia 30/1, com o nome Fim de semana, das 10h até as 11h"
+    )
+
+    assert resposta["status"] == "confirmacao"
+    criado = supervisor.evento_pendente
+    primeiro_sabado = inicio_janela + timedelta(
+        days=(5 - inicio_janela.weekday()) % 7
+    )
+    assert datetime.fromisoformat(criado["inicio"]).date() == primeiro_sabado
+    assert criado["recurrence"][0].startswith(
+        "RRULE:FREQ=WEEKLY;BYDAY=SA,SU;UNTIL="
+    )
+
+
+def test_recorrencia_estruturada_pela_llm_e_validada_sem_reinterpretar_regex(monkeypatch):
+    hoje = datetime.now(config.FUSO).date()
+    inicio_data = date(hoje.year, 12, 31)
+    if inicio_data <= hoje:
+        inicio_data = date(hoje.year + 1, 12, 31)
+    inicio = datetime.combine(inicio_data, time(10), tzinfo=config.FUSO)
+    limite = date(inicio_data.year + 1, 1, 30)
+    ate_utc = (
+        datetime.combine(limite + timedelta(days=1), time.min, tzinfo=config.FUSO)
+        - timedelta(seconds=1)
+    ).astimezone(timezone.utc)
+    evento = {
+        "titulo": "Fim de semana",
+        "inicio": inicio.isoformat(),
+        "fim": (inicio + timedelta(hours=1)).isoformat(),
+        "recurrence": [
+            f"RRULE:FREQ=WEEKLY;BYDAY=SA,SU;UNTIL={limite:%Y%m%d}"
+        ],
+    }
+    monkeypatch.setattr(
+        "destrava.agents.supervisor._interpretar_recurrence",
+        lambda *args: pytest.fail("A RRULE estruturada deveria ser a fonte de interpretação."),
+    )
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        consultar_llm=simular_llm("criar", evento),
+    )
+
+    resposta = supervisor.executar(
+        f"Crie um evento aos sábados e domingos a partir do dia {inicio_data:%d/%m} "
+        f"até o dia {limite:%d/%m}, chamado Fim de semana, das 10h ate as 11h"
+    )
+
+    assert resposta["status"] == "confirmacao"
+    assert "Toda sáb e dom, 10h–11h" in resposta["mensagem"]
+    assert supervisor.evento_pendente["recurrence"][0].startswith(
+        "RRULE:FREQ=WEEKLY;BYDAY=SA,SU;UNTIL="
+    )
+    assert supervisor.evento_pendente["recurrence"][0].endswith(
+        f"UNTIL={ate_utc:%Y%m%dT%H%M%SZ}"
+    )
+
+
+def test_recorrencia_llm_normaliza_data_final_para_a_data_pedida():
+    hoje = datetime.now(config.FUSO).date()
+    inicio_data = date(hoje.year, 12, 31)
+    if inicio_data <= hoje:
+        inicio_data = date(hoje.year + 1, 12, 31)
+    inicio = datetime.combine(inicio_data, time(10), tzinfo=config.FUSO)
+    limite = date(inicio_data.year + 1, 1, 30)
+    ate_utc = (
+        datetime.combine(limite + timedelta(days=1), time.min, tzinfo=config.FUSO)
+        - timedelta(seconds=1)
+    ).astimezone(timezone.utc)
+    evento = {
+        "titulo": "Fim de semana",
+        "inicio": inicio.isoformat(),
+        "fim": (inicio + timedelta(hours=1)).isoformat(),
+        "recurrence": [
+            f"RRULE:FREQ=WEEKLY;BYDAY=SA,SU;UNTIL={limite:%Y%m%d}T025959Z"
+        ],
+    }
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        consultar_llm=simular_llm("criar", evento),
+    )
+
+    resposta = supervisor.executar(
+        f"Crie Fim de semana todo sábado e domingo a partir de {inicio_data:%d/%m} "
+        f"até {limite:%d/%m}, das 10h às 11h"
+    )
+
+    assert resposta["status"] == "confirmacao"
+    assert supervisor.evento_pendente["recurrence"] == [
+        f"RRULE:FREQ=WEEKLY;BYDAY=SA,SU;UNTIL={ate_utc:%Y%m%dT%H%M%SZ}"
+    ]
+
+
+def test_recorrencia_semanal_ate_26_de_dezembro_inclui_o_dia_final():
+    hoje = datetime.now(config.FUSO).date()
+    inicio = datetime.combine(hoje, time(10), tzinfo=config.FUSO)
+    limite = date(hoje.year, 12, 26)
+    if limite < hoje:
+        limite = date(hoje.year + 1, 12, 26)
+    limite_incorreto = (
+        datetime.combine(limite, time.min, tzinfo=config.FUSO)
+        - timedelta(seconds=1)
+    ).astimezone(timezone.utc)
+    evento = {
+        "titulo": "Fim de semana",
+        "inicio": inicio.isoformat(),
+        "fim": (inicio + timedelta(hours=1)).isoformat(),
+        "recurrence": [
+            "RRULE:FREQ=WEEKLY;BYDAY=SA,SU;"
+            f"UNTIL={limite_incorreto:%Y%m%dT%H%M%SZ}"
+        ],
+    }
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        consultar_llm=simular_llm("criar", evento),
+    )
+
+    resposta = supervisor.executar(
+        "Crie um evento todo sábado e domingo a partir de hoje até o dia "
+        f"{limite.day} de dezembro, com o nome Fim de semana, das 10h ate as 11h"
+    )
+
+    limite_correto = (
+        datetime.combine(limite + timedelta(days=1), time.min, tzinfo=config.FUSO)
+        - timedelta(seconds=1)
+    ).astimezone(timezone.utc)
+    assert resposta["status"] == "confirmacao"
+    assert supervisor.evento_pendente["recurrence"] == [
+        "RRULE:FREQ=WEEKLY;BYDAY=SA,SU;"
+        f"UNTIL={limite_correto:%Y%m%dT%H%M%SZ}"
+    ]
+
+
 @pytest.mark.parametrize(
     ("frequencia", "regra", "resumo", "tipo_data"),
     [
@@ -674,6 +863,56 @@ def test_edicao_encaminha_recurrence_apos_confirmacao():
     )
 
 
+def test_edita_varios_eventos_com_uma_confirmacao():
+    hoje = datetime.now(config.FUSO).date()
+    dias = [hoje + timedelta(days=2), hoje + timedelta(days=3)]
+    eventos_agenda = [
+        {
+            "id": f"evt-{i}",
+            "titulo": "Reunião",
+            "inicio": datetime.combine(dia, time(10), tzinfo=config.FUSO).isoformat(),
+            "fim": datetime.combine(dia, time(11), tzinfo=config.FUSO).isoformat(),
+            "tipo": "evento",
+        }
+        for i, dia in enumerate(dias, start=1)
+    ]
+    dados = {
+        "eventos": [
+            {
+                "titulo_evento": "Reunião",
+                "data_evento": evento["inicio"][:10],
+                "alteracoes": {"titulo": "Reunião atualizada"},
+            }
+            for evento in eventos_agenda
+        ]
+    }
+    editor = MagicMock()
+    editor.executar_json.side_effect = [
+        {
+            "status": "sucesso",
+            "dados": {"evento": {**evento, "titulo": "Reunião atualizada"}},
+        }
+        for evento in eventos_agenda
+    ]
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos(eventos_agenda),
+        editor=editor,
+        consultar_llm=simular_llm("editar", dados),
+    )
+
+    confirmacao = supervisor.executar(
+        f"Mude as reuniões dos dias {dias[0]:%d/%m} e {dias[1]:%d/%m}"
+    )
+    assert confirmacao["status"] == "confirmacao"
+    assert "2 eventos" in confirmacao["mensagem"]
+    editor.executar_json.assert_not_called()
+
+    resposta = supervisor.executar("sim")
+    assert resposta["status"] == "sucesso"
+    assert len(resposta["dados"]["eventos"]) == 2
+    assert editor.executar_json.call_count == 2
+
+
 def test_exclusao_cancela_sem_chamar_agente():
     evento = evento_teste()
     evento_agenda = {
@@ -726,6 +965,73 @@ def test_exclusao_chama_agente_apos_confirmacao():
     assert resposta["status"] == "sucesso"
     assert resposta["acao"] == "excluir"
     excluidor.executar_json.assert_called_once_with({"id": "evt-3"})
+
+
+def test_exclui_lote_com_escopo_recorrente_por_botao_e_continua_apos_falha():
+    hoje = datetime.now(config.FUSO).date()
+    dias = [hoje + timedelta(days=2), hoje + timedelta(days=3)]
+    eventos_agenda = [
+        {
+            "id": "evt-instancia",
+            "titulo": "Reunião",
+            "inicio": datetime.combine(dias[0], time(10), tzinfo=config.FUSO).isoformat(),
+            "fim": datetime.combine(dias[0], time(11), tzinfo=config.FUSO).isoformat(),
+            "tipo": "evento",
+            "recurring_event_id": "evt-serie",
+            "original_start_time": datetime.combine(
+                dias[0], time(10), tzinfo=config.FUSO
+            ).isoformat(),
+        },
+        {
+            "id": "evt-avulso",
+            "titulo": "Consulta",
+            "inicio": datetime.combine(dias[1], time(10), tzinfo=config.FUSO).isoformat(),
+            "fim": datetime.combine(dias[1], time(11), tzinfo=config.FUSO).isoformat(),
+            "tipo": "evento",
+        },
+    ]
+    dados = {
+        "eventos": [
+            {"titulo_evento": "Reunião", "data_evento": dias[0].isoformat()},
+            {"titulo_evento": "Consulta", "data_evento": dias[1].isoformat()},
+        ]
+    }
+    excluidor = MagicMock()
+    excluidor.executar_json.side_effect = [
+        {"status": "erro", "erro": {"mensagem": "Falha temporária"}},
+        {"status": "sucesso"},
+    ]
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos(eventos_agenda),
+        excluidor=excluidor,
+        consultar_llm=simular_llm("excluir", dados),
+    )
+
+    escopo = supervisor.executar("Exclua a reunião e a consulta")
+    assert escopo["status"] == "esclarecimento"
+    assert escopo["quick_replies"] == [
+        "Só esta ocorrência",
+        "Todas as ocorrências",
+        "Esta e as seguintes",
+    ]
+    excluidor.executar_json.assert_not_called()
+
+    confirmacao = supervisor.executar("Todas as ocorrências")
+    assert confirmacao["status"] == "confirmacao"
+    excluidor.executar_json.assert_not_called()
+
+    resposta = supervisor.executar("sim")
+    assert resposta["status"] == "parcial"
+    assert len(resposta["dados"]["eventos"]) == 1
+    assert len(resposta["dados"]["falhas"]) == 1
+    assert excluidor.executar_json.call_args_list[0].args[0] == {
+        "id": "evt-serie",
+        "escopo": "todas",
+    }
+    assert excluidor.executar_json.call_args_list[1].args[0] == {
+        "id": "evt-avulso",
+        "escopo": "ocorrencia",
+    }
 
 
 def test_exclusao_recorrente_pergunta_escopo_com_botoes_e_confirma_depois():

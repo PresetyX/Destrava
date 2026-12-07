@@ -33,7 +33,7 @@ Linhas do NDJSON de `/chat/stream`:
 |---|---|
 | `status` | Progresso antes da resposta |
 | `token` | Pedaço do texto da resposta |
-| `acao_agenda` | Evento criado (`acao: "created"` e o `evento`) |
+| `acao_agenda` | Evento criado, editado ou excluído. Em operações em lote, uma linha por evento concluído |
 | `pedir_confirmacao` | Mostrar os botões Sim e Não |
 | `quick_replies` | Mostrar botões de resposta para uma pergunta de esclarecimento (`opcoes: [...]`) |
 | `sugerir_painel_manual` | A IA não fez o pedido (ex.: editar ou excluir); oferecer o painel Agenda |

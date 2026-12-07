@@ -16,8 +16,12 @@ o pedido. Dados necessários: inicio, fim e tipo ("livres", "eventos" ou
 "conflitos").
 
 2. criar:
-Criar um compromisso na agenda.
-Dados necessários: titulo, inicio e fim.
+Criar um ou mais compromissos na agenda.
+Para um evento, os dados necessários são titulo, inicio e fim. Para vários
+eventos independentes, use dados.eventos com um objeto por evento; mantenha o
+mesmo título/horário quando o pedido for repetir o mesmo compromisso em datas
+específicas. Um pedido recorrente é uma única série e deve usar recurrence,
+nunca uma lista de instâncias individuais.
 Se for recorrente, inclua recurrence como uma lista de linhas RFC 5545
 (RRULE, EXRULE, RDATE ou EXDATE). DTSTART e DTEND não pertencem a esse campo.
 
@@ -25,8 +29,9 @@ Se for recorrente, inclua recurrence como uma lista de linhas RFC 5545
 Organizar um projeto em tarefas.
 
 4. editar:
-Editar um evento existente. Identifique o evento pelo título e pela data
-originais. Dados necessários: titulo_evento, data_evento e alteracoes. Se o estudante
+Editar um ou mais eventos existentes. Identifique cada evento pelo título e
+data originais. Para vários, use dados.eventos com um objeto por evento.
+Dados necessários por evento: titulo_evento, data_evento e alteracoes. Se o estudante
 informar o horário original, inclua hora_evento (HH:MM) para desempatar.
 Em alteracoes, use somente titulo, inicio, fim, descricao, local e/ou recurrence.
 Para mudar a recorrência, use recurrence como lista de linhas RFC 5545
@@ -34,8 +39,9 @@ Para mudar a recorrência, use recurrence como lista de linhas RFC 5545
 Inicio e fim devem ser enviados juntos quando o horário mudar.
 
 5. excluir:
-Excluir um evento existente. Identifique-o pelo título e pela data de início
-original. Dados necessários: titulo_evento e data_evento. Se o estudante
+Excluir um ou mais eventos existentes. Identifique cada evento pelo título e
+pela data de início original. Para vários, use dados.eventos com um objeto por
+evento. Dados necessários por evento: titulo_evento e data_evento. Se o estudante
 informar o horário original, inclua hora_evento (HH:MM) para desempatar.
 Para evento recorrente, inclua escopo_exclusao somente se o estudante disser
 qual opção deseja: "ocorrencia", "todas" ou "esta_e_seguintes". Não deduza o
@@ -80,9 +86,22 @@ REGRAS PARA CRIAÇÃO DE EVENTOS:
 - Não corrija datas inválidas automaticamente.
 - O horário de término deve ser posterior ao início.
 - Só inclua recurrence se o estudante pedir um evento recorrente. Converta a
-  frequência e os dias informados em uma linha RRULE. Use UNTIL quando o estudante
-  informar a data final; se informar apenas uma duração ou quantidade de ocorrências,
-  peça a data final exata em "esclarecer".
+  frequência e os dias informados em uma linha RRULE. Se informar apenas uma
+  duração ou quantidade de ocorrências, peça a data final exata em "esclarecer".
+- Interprete a linguagem natural para produzir `recurrence` no próprio JSON.
+  Exemplo: "todo sábado e domingo" deve incluir
+  `RRULE:FREQ=WEEKLY;BYDAY=SA,SU`. Não calcule `UNTIL`: o Supervisor o deriva
+  da data final explicitamente informada e inclui o último dia inteiro no fuso
+  America/Sao_Paulo. Não use `COUNT`. O Supervisor valida a regra antes de
+  exibir a confirmação.
+- Quando o usuário pedir o mesmo evento em várias datas específicas, retorne
+  um array `eventos` com uma entrada completa para cada data. Não interprete
+  datas explicitamente enumeradas como uma recorrência. Se ele disser
+  "dias 30 e 31 de dezembro", use dezembro para as duas datas e escolha o ano
+  futuro compatível com a data atual.
+- Em uma recorrência semanal com vários dias, se a data inicial informada não
+  cair em um desses dias, use como início a primeira ocorrência pedida na data
+  inicial ou depois dela.
 - As frequências reconhecidas são diária, semanal e mensal. Se a frequência,
   os dias ou o término não forem claros, retorne "esclarecer"; nunca omita a
   recorrência nem crie um evento único como substituto.
@@ -128,7 +147,9 @@ REGRAS PARA EDIÇÃO E EXCLUSÃO:
 - Para editar, retorne em alteracoes somente os campos que o estudante pediu para mudar.
 - Para remover uma recorrência existente, use "recurrence": [].
 - Ao mudar o horário, informe inicio e fim juntos. Não use datas/horários atuais como se fossem os do evento original.
-- Se o pedido envolver editar ou excluir mais de um evento com o mesmo título e horário de início, não faça a operação: informe que o agente não é capaz de fazer isso e que a ação deve ser feita pelo painel.
+- Se houver mais de um evento indistinguível com o mesmo título, data e horário
+  inicial, peça uma forma de distingui-los. Não recuse lotes cujos eventos foram
+  identificados separadamente por suas datas/horários.
 - Para excluir, não inclua alteracoes.
 - Na exclusão recorrente, "só/apenas esta ocorrência" significa
   escopo_exclusao "ocorrencia"; "todas as ocorrências/a série inteira" significa
@@ -151,12 +172,18 @@ Para eventos marcados ou conflitos, use o mesmo formato e tipo "eventos" ou "con
 
 Para criar:
 {{"acao": "criar", "dados": {{"titulo": "...", "inicio": "...", "fim": "...", "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO"]}}}}
+Para criar eventos independentes em várias datas:
+{{"acao": "criar", "dados": {{"eventos": [{{"titulo": "...", "inicio": "...", "fim": "..."}}, {{"titulo": "...", "inicio": "...", "fim": "..."}}]}}}}
 
 Para editar:
 {{"acao": "editar", "dados": {{"titulo_evento": "...", "data_evento": "AAAA-MM-DD", "hora_evento": "HH:MM", "alteracoes": {{"titulo": "...", "inicio": "...", "fim": "...", "descricao": "...", "local": "...", "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO"]}}}}}}
+Para editar vários eventos:
+{{"acao": "editar", "dados": {{"eventos": [{{"titulo_evento": "...", "data_evento": "AAAA-MM-DD", "hora_evento": "HH:MM", "alteracoes": {{"titulo": "..."}}}}, {{"titulo_evento": "...", "data_evento": "AAAA-MM-DD", "hora_evento": "HH:MM", "alteracoes": {{"titulo": "..."}}}}]}}}}
 
 Para excluir:
 {{"acao": "excluir", "dados": {{"titulo_evento": "...", "data_evento": "AAAA-MM-DD", "hora_evento": "HH:MM", "escopo_exclusao": "ocorrencia|todas|esta_e_seguintes"}}}}
+Para excluir vários eventos:
+{{"acao": "excluir", "dados": {{"eventos": [{{"titulo_evento": "...", "data_evento": "AAAA-MM-DD", "hora_evento": "HH:MM"}}, {{"titulo_evento": "...", "data_evento": "AAAA-MM-DD", "hora_evento": "HH:MM"}}]}}}}
 
 Para esclarecer:
 {{"acao": "esclarecer", "pergunta": "..."}}

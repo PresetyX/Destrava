@@ -222,7 +222,8 @@ _PEDIDO_RECORRENCIA = re.compile(
     r"(?:\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)"
     r"\s+vez(?:es)?\s+por\s+(?:dia|dias|semana|semanas|mes|meses)|"
     r"semana\s+sim|"
-    r"(?:todas?\s+(?:as?\s+)?|cada\s+)(?:segunda|seg|terca|ter|quarta|qua|quinta|qui|"
+    r"(?:todos?\s+(?:os?\s+)?|todas?\s+(?:as?\s+)?|cada\s+)"
+    r"(?:segunda|seg|terca|ter|quarta|qua|quinta|qui|"
     r"sexta|sex|sabado|sab|domingo|dom))\b"
 )
 _NUMEROS_INTERVALO = {
@@ -401,14 +402,6 @@ def _interpretar_recurrence(
         resumo_frequencia = (
             f"Todo dia {dia}" if passo == 1 else f"A cada {passo} meses, dia {dia}"
         )
-    if semanal and _DIAS_RRULE[inicio.weekday()][1] not in {
-        regra for regra, _ in dias
-    }:
-        return None, None, (
-            "A data inicial não coincide com os dias semanais pedidos. "
-            "Ajuste a data inicial ou os dias da recorrência."
-        )
-
     data_limite, erro_limite = _data_limite_recurrencia(texto, inicio.date())
     if erro_limite:
         return None, None, erro_limite
@@ -449,6 +442,198 @@ def _interpretar_recurrence(
         )
         resumo += f", até {sufixo_data}"
     return ["RRULE:" + ";".join(partes)], resumo, None
+
+
+def _primeiro_inicio_recurrencia_semanal(
+    inicio: datetime, recurrence: list[str]
+) -> datetime:
+    """Alinha DTSTART ao primeiro dia listado na regra semanal."""
+    dias_semana = {
+        "MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6,
+    }
+    regra = next(
+        (linha.partition(":")[2] for linha in recurrence if linha.startswith("RRULE:")),
+        "",
+    )
+    componentes = dict(
+        parte.split("=", 1) for parte in regra.split(";") if "=" in parte
+    )
+    if componentes.get("FREQ") != "WEEKLY" or not componentes.get("BYDAY"):
+        return inicio
+    dias = {
+        dias_semana[codigo[-2:]]
+        for codigo in componentes["BYDAY"].split(",")
+        if codigo[-2:] in dias_semana
+    }
+    if not dias:
+        return inicio
+    deslocamento = min((dia - inicio.weekday()) % 7 for dia in dias)
+    return inicio + timedelta(days=deslocamento)
+
+
+def _validar_e_resumir_recurrence(
+    recurrence: list[str],
+    inicio: datetime,
+    fim: datetime,
+    data_limite_solicitada: date | None = None,
+) -> tuple[list[str] | None, str | None, str | None]:
+    """Valida uma RRULE produzida pelo modelo e prepara o resumo da confirmação."""
+    regras = [
+        linha
+        for linha in recurrence
+        if linha.partition(":")[0].split(";")[0].upper() == "RRULE"
+    ]
+    if len(regras) != 1 or len(recurrence) != 1:
+        return None, None, "Use uma única linha RRULE para descrever a recorrência solicitada."
+
+    propriedade, separador, conteudo = regras[0].partition(":")
+    if not separador:
+        return None, None, "A regra de recorrência está incompleta."
+    parametros_propriedade = propriedade.split(";")
+    if len(parametros_propriedade) != 1:
+        return None, None, "A regra de recorrência contém parâmetros não suportados."
+
+    componentes: dict[str, str] = {}
+    for componente in conteudo.split(";"):
+        chave, separador, valor = componente.partition("=")
+        chave = chave.upper()
+        if not separador or not chave or not valor or chave in componentes:
+            return None, None, "A regra de recorrência contém um campo inválido ou duplicado."
+        componentes[chave] = valor
+
+    campos_suportados = {"FREQ", "INTERVAL", "BYDAY", "BYMONTHDAY", "UNTIL"}
+    if set(componentes) - campos_suportados:
+        return None, None, "A regra de recorrência contém campos ainda não suportados."
+    frequencia = componentes.get("FREQ", "").upper()
+    if frequencia not in {"DAILY", "WEEKLY", "MONTHLY"}:
+        return None, None, "A frequência deve ser diária, semanal ou mensal."
+    try:
+        intervalo = int(componentes.get("INTERVAL", "1"))
+    except ValueError:
+        return None, None, "O intervalo da recorrência deve ser um número inteiro positivo."
+    if intervalo < 1:
+        return None, None, "O intervalo da recorrência deve ser um número inteiro positivo."
+
+    nomes_dias = {
+        "MO": "seg", "TU": "ter", "WE": "qua", "TH": "qui",
+        "FR": "sex", "SA": "sáb", "SU": "dom",
+    }
+    dias: list[str] = []
+    if frequencia == "WEEKLY":
+        codigos = componentes.get("BYDAY")
+        if codigos:
+            if any(codigo not in nomes_dias for codigo in codigos.upper().split(",")):
+                return None, None, "Os dias da recorrência semanal estão inválidos."
+            dias_semana = list(dict.fromkeys(codigos.upper().split(",")))
+        else:
+            dias_semana = [_DIAS_RRULE[inicio.weekday()][1]]
+        dias_semana.sort(key=("MO TU WE TH FR SA SU".split()).index)
+        componentes["BYDAY"] = ",".join(dias_semana)
+        dias = [nomes_dias[codigo] for codigo in dias_semana]
+    elif "BYDAY" in componentes:
+        return None, None, "BYDAY só pode ser usado em uma recorrência semanal."
+
+    if frequencia == "MONTHLY":
+        try:
+            dias_mes = [int(dia) for dia in componentes.get("BYMONTHDAY", str(inicio.day)).split(",")]
+        except ValueError:
+            return None, None, "Os dias do mês da recorrência estão inválidos."
+        if any(not 1 <= dia <= 31 for dia in dias_mes) or len(set(dias_mes)) != len(dias_mes):
+            return None, None, "Os dias do mês da recorrência devem estar entre 1 e 31."
+        if inicio.day not in dias_mes:
+            return None, None, (
+                "A data inicial não coincide com um dos dias mensais da recorrência."
+            )
+        componentes["BYMONTHDAY"] = ",".join(str(dia) for dia in dias_mes)
+    elif "BYMONTHDAY" in componentes:
+        return None, None, "BYMONTHDAY só pode ser usado em uma recorrência mensal."
+
+    limite: date | None = None
+    ate = componentes.get("UNTIL")
+    if data_limite_solicitada is not None:
+        limite = data_limite_solicitada
+        ultimo_instante_local = (
+            datetime.combine(limite + timedelta(days=1), time.min, tzinfo=config.FUSO)
+            - timedelta(seconds=1)
+        )
+        ate = ultimo_instante_local.astimezone(timezone.utc).strftime(
+            "%Y%m%dT%H%M%SZ"
+        )
+    elif ate:
+        try:
+            if re.fullmatch(r"\d{8}", ate):
+                limite = datetime.strptime(ate, "%Y%m%d").date()
+                ultimo_instante_local = (
+                    datetime.combine(
+                        limite + timedelta(days=1), time.min, tzinfo=config.FUSO
+                    )
+                    - timedelta(seconds=1)
+                )
+                ate = ultimo_instante_local.astimezone(timezone.utc).strftime(
+                    "%Y%m%dT%H%M%SZ"
+                )
+            else:
+                valor_iso = ate[:-1] + "+00:00" if ate.endswith("Z") else ate
+                limite_data_hora = datetime.fromisoformat(
+                    f"{ate[:4]}-{ate[4:6]}-{ate[6:8]}T"
+                    f"{ate[9:11]}:{ate[11:13]}:{ate[13:15]}"
+                    if re.fullmatch(r"\d{8}T\d{6}", ate)
+                    else valor_iso
+                )
+                if limite_data_hora.tzinfo is None:
+                    limite_data_hora = limite_data_hora.replace(tzinfo=config.FUSO)
+                limite = limite_data_hora.astimezone(config.FUSO).date()
+                ate = limite_data_hora.astimezone(timezone.utc).strftime(
+                    "%Y%m%dT%H%M%SZ"
+                )
+        except ValueError:
+            return None, None, "A data final da recorrência está em um formato inválido."
+    if limite is not None and limite < inicio.date():
+        return None, None, "A data final da recorrência é anterior ao início."
+    if ate:
+        componentes["FREQ"] = frequencia
+        componentes["INTERVAL"] = str(intervalo)
+        partes = [f"FREQ={frequencia}"]
+        if intervalo > 1:
+            partes.append(f"INTERVAL={intervalo}")
+        if frequencia == "WEEKLY":
+            partes.append(f"BYDAY={componentes['BYDAY']}")
+        if frequencia == "MONTHLY":
+            partes.append(f"BYMONTHDAY={componentes['BYMONTHDAY']}")
+        partes.append(f"UNTIL={ate}")
+        recurrence_validada = ["RRULE:" + ";".join(partes)]
+    else:
+        partes = [f"FREQ={frequencia}"]
+        if intervalo > 1:
+            partes.append(f"INTERVAL={intervalo}")
+        if frequencia == "WEEKLY":
+            partes.append(f"BYDAY={componentes['BYDAY']}")
+        if frequencia == "MONTHLY":
+            partes.append(f"BYMONTHDAY={componentes['BYMONTHDAY']}")
+        recurrence_validada = ["RRULE:" + ";".join(partes)]
+
+    if frequencia == "DAILY":
+        nome_frequencia = (
+            "Todos os dias" if intervalo == 1 else f"A cada {intervalo} dias"
+        )
+    elif frequencia == "WEEKLY":
+        nome_frequencia = (
+            "Toda " + " e ".join(dias)
+            if intervalo == 1
+            else f"A cada {intervalo} semanas, " + " e ".join(dias)
+        )
+    else:
+        nome_frequencia = (
+            f"Todo dia {componentes['BYMONTHDAY']}"
+            if intervalo == 1
+            else f"A cada {intervalo} meses, dia {componentes['BYMONTHDAY']}"
+        )
+    hora_inicio = f"{inicio:%H}h" + (f"{inicio:%M}" if inicio.minute else "")
+    hora_fim = f"{fim:%H}h" + (f"{fim:%M}" if fim.minute else "")
+    resumo = f"{nome_frequencia}, {hora_inicio}–{hora_fim}"
+    if limite:
+        resumo += f", até {limite:%d/%m/%Y}"
+    return recurrence_validada, resumo, None
 
 
 _DIAS_DA_SEMANA = ("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
@@ -607,10 +792,11 @@ class AgenteSupervisor:
         self.excluidor = excluidor if excluidor is not None else AgenteExcluir()
         self.consultar_llm = consultar_llm if consultar_llm is not None else perguntar
         self.planejador = planejador
-        # Apenas estados de confirmação; não guardamos pedidos incompletos.
+        # A confirmação e a escolha de escopo são estados únicos por conversa.
         self.evento_pendente = None
         self.cronograma_pendente = None
         self.operacao_pendente = None
+        self.lote_pendente = None
         self.exclusao_recorrente_pendente = None
 
     def interpretar_prazo(self, texto: str) -> date | None:
@@ -994,6 +1180,352 @@ class AgenteSupervisor:
         except (KeyError, TypeError):
             return {"status": "erro", "acao": "criar", "mensagem": "O Google confirmou a criação, mas não devolveu os dados. Confira sua agenda antes de tentar novamente."}
 
+    def _confirmar_lote(self, confirmado: bool) -> dict:
+        lote = self.lote_pendente
+        self.lote_pendente = None
+        acao = lote["acao"]
+        operacoes = lote["operacoes"]
+        if not confirmado:
+            return {
+                "status": "cancelado",
+                "acao": acao,
+                "mensagem": "Operação cancelada. Nenhum evento do lote foi alterado.",
+            }
+
+        agente = {
+            "criar": self.criador,
+            "editar": self.editor,
+            "excluir": self.excluidor,
+        }[acao]
+        eventos: list[dict] = []
+        falhas: list[dict] = []
+        for operacao in operacoes:
+            entrada = operacao["entrada"]
+            original = operacao.get("evento", entrada)
+            titulo = original.get("titulo") or original.get("titulo_evento") or "Evento"
+            try:
+                if acao == "criar":
+                    PedidoCriacao.model_validate(entrada)
+                    if not self.verificar_disponibilidade(entrada):
+                        raise ValueError("O horário deixou de estar disponível.")
+                resposta = agente.executar_json(entrada)
+            except Exception as erro:
+                falhas.append({"titulo": titulo, "mensagem": str(erro)})
+                continue
+
+            if not isinstance(resposta, dict) or resposta.get("status") != "sucesso":
+                detalhe = resposta.get("erro") if isinstance(resposta, dict) else None
+                mensagem = (
+                    detalhe.get("mensagem")
+                    if isinstance(detalhe, dict)
+                    else "Falha desconhecida."
+                )
+                falhas.append({"titulo": titulo, "mensagem": mensagem})
+                continue
+
+            if acao == "excluir":
+                evento = operacao["evento"]
+            else:
+                dados = resposta.get("dados")
+                evento = dados.get("evento") if isinstance(dados, dict) else None
+                if not isinstance(evento, dict):
+                    falhas.append({
+                        "titulo": titulo,
+                        "mensagem": "A API não devolveu os dados do evento.",
+                    })
+                    continue
+            eventos.append(evento)
+
+        total = len(operacoes)
+        concluidos = len(eventos)
+        if falhas:
+            status = "parcial" if eventos else "erro"
+            mensagem = (
+                f"{concluidos} de {total} eventos foram processados; "
+                f"{len(falhas)} falharam: "
+                + "; ".join(
+                    f"{falha['titulo']}: {falha['mensagem']}" for falha in falhas
+                )
+            )
+        else:
+            status = "sucesso"
+            verbo = {"criar": "criados", "editar": "editados", "excluir": "excluídos"}[acao]
+            mensagem = f"{concluidos} eventos {verbo} com sucesso."
+        return {
+            "status": status,
+            "acao": acao,
+            "mensagem": mensagem,
+            "dados": {"eventos": eventos, "falhas": falhas},
+        }
+
+    def _preparar_criacoes(self, dados: dict | None, pedido: str) -> dict:
+        if not isinstance(dados, dict):
+            return {
+                "status": "esclarecimento",
+                "acao": "esclarecer",
+                "mensagem": "Informe título, data, início e término em um novo pedido completo.",
+            }
+
+        em_lote = "eventos" in dados
+        if em_lote:
+            if set(dados) != {"eventos"} or not isinstance(dados["eventos"], list) or not dados["eventos"]:
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": "Informe uma lista não vazia de eventos para criar.",
+                }
+            pedidos = dados["eventos"]
+        else:
+            pedidos = [dados]
+
+        eventos: list[dict] = []
+        recorrencia_mencionada = _PEDIDO_RECORRENCIA.search(_normalizar(pedido)) is not None
+        for indice, item in enumerate(pedidos, start=1):
+            obrigatorios = {"titulo", "inicio", "fim"}
+            if (
+                not isinstance(item, dict)
+                or not obrigatorios.issubset(item)
+                or set(item) - obrigatorios - {"recurrence"}
+            ):
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": (
+                        f"Informe título, data, início e término do evento {indice}."
+                    ),
+                }
+            recurrence_bruta = item.get("recurrence")
+            if (
+                isinstance(recurrence_bruta, list)
+                and all(isinstance(linha, str) for linha in recurrence_bruta)
+            ):
+                try:
+                    inicio_bruto = datetime.fromisoformat(item["inicio"])
+                    fim_bruto = datetime.fromisoformat(item["fim"])
+                    inicio_alinhado = _primeiro_inicio_recurrencia_semanal(
+                        inicio_bruto, recurrence_bruta
+                    )
+                    if inicio_alinhado.date() != inicio_bruto.date():
+                        deslocamento = inicio_alinhado - inicio_bruto
+                        item = {
+                            **item,
+                            "inicio": inicio_alinhado.isoformat(),
+                            "fim": (fim_bruto + deslocamento).isoformat(),
+                        }
+                except (KeyError, TypeError, ValueError):
+                    return {
+                        "status": "esclarecimento",
+                        "acao": "esclarecer",
+                        "mensagem": (
+                            f"Informe uma data e horários válidos para o evento {indice}."
+                        ),
+                    }
+            try:
+                datetime.fromisoformat(item["inicio"])
+                datetime.fromisoformat(item["fim"])
+                evento = PedidoCriacao.model_validate(item).model_dump(
+                    mode="json", exclude_none=True
+                )
+            except ValidationError as erro:
+                detalhe = erro.errors(include_url=False, include_context=False)[0].get(
+                    "msg", "Dados inválidos."
+                )
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": detalhe.removeprefix("Value error, "),
+                }
+            except (ValueError, TypeError, KeyError):
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": (
+                        "Dados inválidos. Envie um novo pedido com título, data e horários."
+                    ),
+                }
+
+            inicio = datetime.fromisoformat(evento["inicio"])
+            fim = datetime.fromisoformat(evento["fim"])
+            recurrence_modelo = item.get("recurrence")
+            recorrencia_pedida = recorrencia_mencionada or bool(recurrence_modelo)
+            resumo_recurrence = None
+            if recorrencia_pedida:
+                if recurrence_modelo is not None:
+                    if not isinstance(recurrence_modelo, list) or not all(
+                        isinstance(linha, str) for linha in recurrence_modelo
+                    ):
+                        return {
+                            "status": "esclarecimento",
+                            "acao": "esclarecer",
+                            "mensagem": "A recorrência interpretada está inválida. Informe os dias e a data final.",
+                        }
+                    data_limite_solicitada, erro_limite = _data_limite_recurrencia(
+                        pedido, inicio.date()
+                    )
+                    if erro_limite:
+                        return {
+                            "status": "esclarecimento",
+                            "acao": "esclarecer",
+                            "mensagem": erro_limite,
+                        }
+                    recurrence_modelo, _, erro_recurrence = (
+                        _validar_e_resumir_recurrence(
+                            recurrence_modelo,
+                            inicio,
+                            fim,
+                            data_limite_solicitada,
+                        )
+                    )
+                    recurrence = recurrence_modelo
+                    resumo_recurrence = None
+                else:
+                    recurrence, resumo_recurrence, erro_recurrence = (
+                        _interpretar_recurrence(pedido, inicio, fim)
+                    )
+                if erro_recurrence or recurrence is None:
+                    return {
+                        "status": "esclarecimento",
+                        "acao": "esclarecer",
+                        "mensagem": (
+                            "Não consegui entender a recorrência. "
+                            f"{erro_recurrence or 'Informe se ela é diária, semanal ou mensal.'}"
+                        ),
+                    }
+                inicio_ajustado = _primeiro_inicio_recurrencia_semanal(inicio, recurrence)
+                if inicio_ajustado.date() != inicio.date():
+                    data_limite, erro_limite = _data_limite_recurrencia(
+                        pedido, inicio.date()
+                    )
+                    if erro_limite:
+                        return {
+                            "status": "esclarecimento",
+                            "acao": "esclarecer",
+                            "mensagem": erro_limite,
+                        }
+                    if data_limite is not None and inicio_ajustado.date() > data_limite:
+                        return {
+                            "status": "esclarecimento",
+                            "acao": "esclarecer",
+                            "mensagem": (
+                                "A data final da recorrência é anterior ao primeiro dia "
+                                "da semana solicitado."
+                            ),
+                        }
+                    deslocamento = inicio_ajustado - inicio
+                    inicio, fim = inicio_ajustado, fim + deslocamento
+                    evento["inicio"] = inicio.isoformat()
+                    evento["fim"] = fim.isoformat()
+                if recurrence_modelo is not None:
+                    recurrence, resumo_recurrence, erro_recurrence = (
+                        _validar_e_resumir_recurrence(
+                            recurrence,
+                            inicio,
+                            fim,
+                            data_limite_solicitada,
+                        )
+                    )
+                    if erro_recurrence or recurrence is None:
+                        return {
+                            "status": "esclarecimento",
+                            "acao": "esclarecer",
+                            "mensagem": (
+                                "Não consegui validar a recorrência. "
+                                f"{erro_recurrence or 'Informe a frequência e a data final.'}"
+                            ),
+                        }
+                elif inicio_ajustado.date() != datetime.fromisoformat(
+                    item["inicio"]
+                ).date():
+                    resumo_recurrence = (
+                        f"{resumo_recurrence}, a partir de {inicio:%d/%m/%Y}"
+                    )
+                evento["recurrence"] = recurrence
+            elif evento.get("recurrence"):
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": (
+                        "Não consegui identificar uma recorrência no pedido. "
+                        "Informe se o evento deve se repetir diariamente, semanalmente ou mensalmente."
+                    ),
+                }
+
+            try:
+                PedidoCriacao.model_validate(evento)
+            except ValidationError as erro:
+                detalhe = erro.errors(include_url=False, include_context=False)[0].get(
+                    "msg", "Dados inválidos."
+                )
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": detalhe.removeprefix("Value error, "),
+                }
+            if not _horario_acordado(inicio, fim):
+                return {
+                    "status": "erro",
+                    "acao": "criar",
+                    "mensagem": (
+                        "Não é possível criar eventos durante o sono "
+                        f"({config.HORARIO_DORMIR:%H:%M} às "
+                        f"{config.HORARIO_ACORDAR:%H:%M}). Nenhum evento foi criado."
+                    ),
+                }
+            if not self.verificar_disponibilidade(evento):
+                return {
+                    "status": "erro",
+                    "acao": "criar",
+                    "mensagem": (
+                        f"Não consegui confirmar como livre o horário de "
+                        f"'{evento['titulo']}' em {inicio:%d/%m/%Y}, "
+                        f"das {inicio:%H:%M} às {fim:%H:%M}. Nenhum evento foi criado."
+                    ),
+                }
+            if resumo_recurrence:
+                evento["_resumo_recurrence"] = resumo_recurrence
+            eventos.append(evento)
+
+        if not em_lote:
+            evento = eventos[0]
+            resumo_recurrence = evento.pop("_resumo_recurrence", None)
+            self.evento_pendente = evento
+            inicio = datetime.fromisoformat(evento["inicio"])
+            fim = datetime.fromisoformat(evento["fim"])
+            if resumo_recurrence:
+                mensagem = (
+                    f"Confirma a criação de '{evento['titulo']}' "
+                    f"({resumo_recurrence})? Responda 'sim' ou 'não'."
+                )
+            else:
+                mensagem = (
+                    f"Confirma a criação de '{evento['titulo']}' "
+                    f"no dia {inicio:%d/%m/%Y}, das {inicio:%H:%M} às {fim:%H:%M}? "
+                    "Responda 'sim' ou 'não'."
+                )
+            return {"status": "confirmacao", "acao": "criar", "mensagem": mensagem}
+
+        operacoes = []
+        resumos = []
+        for evento in eventos:
+            resumo_recurrence = evento.pop("_resumo_recurrence", None)
+            operacoes.append({"entrada": evento})
+            inicio = datetime.fromisoformat(evento["inicio"])
+            fim = datetime.fromisoformat(evento["fim"])
+            quando = (
+                resumo_recurrence
+                or f"{inicio:%d/%m/%Y}, {inicio:%H:%M}–{fim:%H:%M}"
+            )
+            resumos.append(f"'{evento['titulo']}' ({quando})")
+        self.lote_pendente = {"acao": "criar", "operacoes": operacoes}
+        return {
+            "status": "confirmacao",
+            "acao": "criar",
+            "mensagem": (
+                f"Confirma a criação de {len(operacoes)} eventos? "
+                f"{'; '.join(resumos)}. Responda 'sim' ou 'não'."
+            ),
+        }
+
     def _localizar_evento(self, dados: dict, acao: str) -> tuple[dict | None, dict | None]:
         """Localiza um evento pelo título e dia antes de propor uma alteração."""
         titulo = dados.get("titulo_evento")
@@ -1099,10 +1631,186 @@ class AgenteSupervisor:
             mensagem = f"Não encontrei '{titulo.strip()}' nessa data.{complemento} Confira o título e a data."
         return None, {"status": "esclarecimento", "acao": "esclarecer", "mensagem": mensagem}
 
+    def _preparar_lote_operacoes(
+        self, acao: str, dados: dict, pedido: str
+    ) -> dict:
+        itens = dados.get("eventos")
+        if (
+            set(dados) - {"eventos", "escopo_exclusao"}
+            or not isinstance(itens, list)
+            or not itens
+        ):
+            return {
+                "status": "esclarecimento",
+                "acao": "esclarecer",
+                "mensagem": "Informe uma lista válida de eventos para a operação.",
+            }
+
+        escopo_comum = (
+            _interpretar_escopo_exclusao(pedido)
+            if pedido
+            else _normalizar_escopo_exclusao(dados.get("escopo_exclusao"))
+        )
+        operacoes: list[dict] = []
+        alvos_recorrentes_sem_escopo = False
+        ids_edicao: set[str] = set()
+        ids_exclusao_total: set[str] = set()
+
+        for indice, item in enumerate(itens, start=1):
+            if not isinstance(item, dict):
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": f"Os dados do evento {indice} estão inválidos.",
+                }
+            obrigatorios = {"titulo_evento", "data_evento"}
+            opcionais = {"hora_evento"}
+            if acao == "editar":
+                obrigatorios.add("alteracoes")
+            else:
+                opcionais.add("escopo_exclusao")
+            if not obrigatorios.issubset(item) or set(item) - obrigatorios - opcionais:
+                return {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": f"Informe os dados necessários do evento {indice}.",
+                }
+
+            alteracoes = None
+            if acao == "editar":
+                alteracoes_brutas = item.get("alteracoes")
+                campos_validos = {
+                    "titulo", "inicio", "fim", "descricao", "local", "recurrence",
+                }
+                if (
+                    not isinstance(alteracoes_brutas, dict)
+                    or not alteracoes_brutas
+                    or set(alteracoes_brutas) - campos_validos
+                ):
+                    return {
+                        "status": "esclarecimento",
+                        "acao": "esclarecer",
+                        "mensagem": f"Informe as alterações desejadas para o evento {indice}.",
+                    }
+                try:
+                    pedido_edicao = PedidoEdicao.model_validate(
+                        {"id": "alvo", **alteracoes_brutas}
+                    )
+                    alteracoes = pedido_edicao.model_dump(
+                        mode="json", exclude={"id"}, exclude_none=True
+                    )
+                except ValidationError as erro:
+                    detalhe = erro.errors(include_url=False, include_context=False)[0].get(
+                        "msg", "Dados inválidos."
+                    )
+                    return {
+                        "status": "esclarecimento",
+                        "acao": "esclarecer",
+                        "mensagem": detalhe.removeprefix("Value error, "),
+                    }
+
+            evento, erro = self._localizar_evento(item, acao)
+            if erro:
+                return erro
+            if not evento or not isinstance(evento.get("id"), str) or not evento["id"]:
+                return {
+                    "status": "erro",
+                    "acao": acao,
+                    "mensagem": f"O evento {indice} não tem um ID válido. Nenhuma alteração foi feita.",
+                }
+
+            entrada = {"id": evento["id"], **(alteracoes or {})}
+            if acao == "editar":
+                if evento["id"] in ids_edicao:
+                    return {
+                        "status": "esclarecimento",
+                        "acao": "esclarecer",
+                        "mensagem": "O mesmo evento foi selecionado mais de uma vez. Revise a lista.",
+                    }
+                ids_edicao.add(evento["id"])
+            else:
+                recorrente = bool(evento.get("recurring_event_id"))
+                escopo = escopo_comum
+                if not pedido and escopo is None:
+                    escopo = _normalizar_escopo_exclusao(
+                        item.get("escopo_exclusao")
+                    )
+                if recorrente and escopo is None:
+                    alvos_recorrentes_sem_escopo = True
+                    operacoes.append({"evento": evento, "dados": item})
+                    continue
+                if not recorrente:
+                    escopo = "ocorrencia"
+                entrada["escopo"] = escopo
+                if escopo in ("todas", "esta_e_seguintes") and recorrente:
+                    entrada["id"] = evento["recurring_event_id"]
+                if escopo == "esta_e_seguintes":
+                    inicio_original = evento.get("original_start_time")
+                    if not inicio_original:
+                        return {
+                            "status": "erro",
+                            "acao": acao,
+                            "mensagem": (
+                                "Não consegui identificar o início original de uma "
+                                "ocorrência. Nenhuma alteração foi feita."
+                            ),
+                        }
+                    entrada["inicio_original"] = inicio_original
+                if escopo == "todas" and entrada["id"] in ids_exclusao_total:
+                    continue
+                if escopo == "todas":
+                    ids_exclusao_total.add(entrada["id"])
+
+            operacoes.append({"entrada": entrada, "evento": evento})
+
+        if alvos_recorrentes_sem_escopo:
+            self.exclusao_recorrente_pendente = {"eventos": itens}
+            return {
+                "status": "esclarecimento",
+                "acao": "esclarecer",
+                "mensagem": (
+                    "Encontrei eventos recorrentes no lote. Qual escopo de exclusão "
+                    "deseja aplicar a eles?"
+                ),
+                "quick_replies": [
+                    "Só esta ocorrência",
+                    "Todas as ocorrências",
+                    "Esta e as seguintes",
+                ],
+            }
+
+        resumos = []
+        for operacao in operacoes:
+            evento = operacao["evento"]
+            inicio = datetime.fromisoformat(evento["inicio"])
+            resumo = f"'{evento['titulo']}' em {inicio:%d/%m/%Y} às {inicio:%H:%M}"
+            if acao == "excluir":
+                rotulos = {
+                    "ocorrencia": "só esta ocorrência",
+                    "todas": "toda a série",
+                    "esta_e_seguintes": "esta e as seguintes",
+                }
+                resumo += f" ({rotulos[operacao['entrada']['escopo']]})"
+            resumos.append(resumo)
+
+        self.lote_pendente = {"acao": acao, "operacoes": operacoes}
+        nome_acao = {"editar": "edição", "excluir": "exclusão"}[acao]
+        return {
+            "status": "confirmacao",
+            "acao": acao,
+            "mensagem": (
+                f"Confirma a {nome_acao} de {len(operacoes)} eventos? "
+                f"{'; '.join(resumos)}. Responda 'sim' ou 'não'."
+            ),
+        }
+
     def _preparar_operacao_evento(
         self, acao: str, dados: dict | None, pedido: str = ""
     ) -> dict:
         """Resolve o alvo e deixa edição/exclusão aguardando confirmação."""
+        if isinstance(dados, dict) and "eventos" in dados:
+            return self._preparar_lote_operacoes(acao, dados, pedido)
+
         dados_esperados = {"titulo_evento", "data_evento"}
         dados_opcionais = {"hora_evento"}
         if acao == "editar":
@@ -1270,6 +1978,16 @@ class AgenteSupervisor:
             return {"status": "erro", "acao": "esclarecer", "mensagem": "Descreva o que deseja fazer."}
         pedido = pedido.strip()
 
+        if self.lote_pendente is not None:
+            confirmacao = classificar_confirmacao(pedido)
+            if confirmacao is None:
+                return {
+                    "status": "confirmacao",
+                    "acao": self.lote_pendente["acao"],
+                    "mensagem": "Responda 'sim' para confirmar ou 'não' para cancelar o lote.",
+                }
+            return self._confirmar_lote(confirmacao)
+
         if self.operacao_pendente is not None:
             resposta = _normalizar(pedido)
             if resposta in ("nao", "cancelar"):
@@ -1294,8 +2012,17 @@ class AgenteSupervisor:
                         "Esta e as seguintes",
                     ],
                 }
-            evento = self.exclusao_recorrente_pendente["evento"]
+            pendencia = self.exclusao_recorrente_pendente
             self.exclusao_recorrente_pendente = None
+            if isinstance(pendencia, dict) and isinstance(pendencia.get("eventos"), list):
+                return self._preparar_operacao_evento(
+                    "excluir",
+                    {
+                        "eventos": pendencia["eventos"],
+                        "escopo_exclusao": escopo,
+                    },
+                )
+            evento = pendencia["evento"]
             dados = {
                 "titulo_evento": evento["titulo"],
                 "data_evento": str(evento["inicio"])[:10],
@@ -1410,74 +2137,7 @@ class AgenteSupervisor:
                 return {"status": "erro", "acao": "visualizar", "mensagem": f"Resposta inesperada: {erro}"}
 
         if interpretacao.acao == "criar":
-            dados = interpretacao.dados
-            obrigatorios = {"titulo", "inicio", "fim"}
-            if (
-                not isinstance(dados, dict)
-                or not obrigatorios.issubset(dados)
-                or set(dados) - obrigatorios - {"recurrence"}
-            ):
-                return {"status": "esclarecimento", "acao": "esclarecer",
-                        "mensagem": "Informe título, data, início e término em um novo pedido completo."}
-            try:
-                datetime.fromisoformat(dados["inicio"])
-                datetime.fromisoformat(dados["fim"])
-                evento = PedidoCriacao.model_validate(dados).model_dump(mode="json", exclude_none=True)
-            except ValidationError as erro:
-                detalhe = erro.errors()[0].get("msg", "Dados inválidos.")
-                return {"status": "esclarecimento", "acao": "esclarecer", "mensagem": detalhe.removeprefix("Value error, ")}
-            except (ValueError, TypeError, KeyError):
-                return {"status": "esclarecimento", "acao": "esclarecer", "mensagem": "Dados inválidos. Envie um novo pedido com título, data e horários."}
-
-            inicio = datetime.fromisoformat(evento["inicio"])
-            fim = datetime.fromisoformat(evento["fim"])
-            recorrencia_pedida = _PEDIDO_RECORRENCIA.search(_normalizar(pedido)) is not None
-            resumo_recurrence = None
-            if recorrencia_pedida:
-                recurrence, resumo_recurrence, erro_recurrence = _interpretar_recurrence(
-                    pedido, inicio, fim
-                )
-                if erro_recurrence or recurrence is None:
-                    return {
-                        "status": "esclarecimento",
-                        "acao": "esclarecer",
-                        "mensagem": (
-                            "Não consegui entender a recorrência. "
-                            f"{erro_recurrence or 'Informe se ela é diária, semanal ou mensal.'}"
-                        ),
-                    }
-                evento["recurrence"] = recurrence
-            elif evento.get("recurrence"):
-                return {
-                    "status": "esclarecimento",
-                    "acao": "esclarecer",
-                    "mensagem": (
-                        "Não consegui identificar uma recorrência no pedido. "
-                        "Informe se o evento deve se repetir diariamente, semanalmente ou mensalmente."
-                    ),
-                }
-
-            if not _horario_acordado(inicio, fim):
-                return {"status": "erro", "acao": "criar",
-                        "mensagem": ("Não é possível criar eventos durante o sono "
-                                     f"({config.HORARIO_DORMIR:%H:%M} às {config.HORARIO_ACORDAR:%H:%M}). Nenhum evento foi criado.")}
-            if not self.verificar_disponibilidade(evento):
-                return {"status": "erro", "acao": "criar", "mensagem": "Não consegui confirmar esse horário como livre. Nenhum evento foi criado."}
-
-            self.evento_pendente = evento
-            if resumo_recurrence:
-                mensagem_confirmacao = (
-                    f"Confirma a criação de '{evento['titulo']}' "
-                    f"({resumo_recurrence})? Responda 'sim' ou 'não'."
-                )
-            else:
-                mensagem_confirmacao = (
-                    f"Confirma a criação de '{evento['titulo']}' "
-                    f"no dia {inicio:%d/%m/%Y}, das {inicio:%H:%M} às {fim:%H:%M}? "
-                    "Responda 'sim' ou 'não'."
-                )
-            return {"status": "confirmacao", "acao": "criar",
-                    "mensagem": mensagem_confirmacao}
+            return self._preparar_criacoes(interpretacao.dados, pedido)
 
         if interpretacao.acao in ("editar", "excluir"):
             return self._preparar_operacao_evento(

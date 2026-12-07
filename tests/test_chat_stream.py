@@ -79,6 +79,89 @@ def test_evento_criado_vira_acao_agenda():
     assert acoes == [{"tipo": "acao_agenda", "acao": "created", "evento": evento}]
 
 
+def test_eventos_criados_em_lote_viram_uma_acao_por_evento():
+    eventos = [
+        {"id": "evt-1", "titulo": "Teste", "inicio": "a", "fim": "b"},
+        {"id": "evt-2", "titulo": "Teste", "inicio": "c", "fim": "d"},
+    ]
+    linhas = _conversar(
+        _cliente(
+            SupervisorFalso(
+                {
+                    "status": "sucesso",
+                    "acao": "criar",
+                    "mensagem": "2 eventos criados.",
+                    "dados": {"eventos": eventos, "falhas": []},
+                }
+            )
+        ),
+        ("usuario", "Crie dois eventos"),
+    )
+
+    assert [
+        linha for linha in linhas if linha["tipo"] == "acao_agenda"
+    ] == [
+        {"tipo": "acao_agenda", "acao": "created", "evento": evento}
+        for evento in eventos
+    ]
+
+
+def test_confirmacao_do_chat_executa_lote_pendente(monkeypatch):
+    hoje = datetime.now(config.FUSO).date()
+    datas = [hoje + timedelta(days=2), hoje + timedelta(days=3)]
+    eventos = [
+        {
+            "titulo": "Teste",
+            "inicio": datetime.combine(dia, datetime.min.time(), tzinfo=config.FUSO)
+            .replace(hour=10)
+            .isoformat(),
+            "fim": datetime.combine(dia, datetime.min.time(), tzinfo=config.FUSO)
+            .replace(hour=11)
+            .isoformat(),
+        }
+        for dia in datas
+    ]
+    visualizador = MagicMock()
+    visualizador.executar_json.side_effect = lambda entrada, **kwargs: {
+        "status": "sucesso",
+        "dados": {
+            "livres": [{
+                "inicio": entrada["inicio"],
+                "fim": entrada["fim"],
+                "duracao_minutos": 60,
+            }]
+        },
+    }
+    criador = MagicMock()
+    criador.executar_json.side_effect = [
+        {
+            "status": "sucesso",
+            "dados": {"evento": {"id": f"evt-{i}", **evento}},
+        }
+        for i, evento in enumerate(eventos, start=1)
+    ]
+    supervisor = AgenteSupervisor(visualizador=visualizador, criador=criador)
+    monkeypatch.setattr(
+        "backend.chat.perguntar",
+        lambda *args, **kwargs: json.dumps({
+            "acao": "criar",
+            "dados": {"eventos": eventos},
+        }),
+    )
+    cliente = _cliente(supervisor)
+
+    previa = _conversar(
+        cliente,
+        ("usuario", f"Crie Teste em {datas[0]:%d/%m} e {datas[1]:%d/%m}, das 10h às 11h"),
+    )
+    assert {"tipo": "pedir_confirmacao"} in previa
+    criador.executar_json.assert_not_called()
+
+    linhas = _confirmar(cliente)
+    assert len([linha for linha in linhas if linha["tipo"] == "acao_agenda"]) == 2
+    assert criador.executar_json.call_count == 2
+
+
 def test_esclarecimento_emite_respostas_rapidas_para_botoes():
     opcoes = ["Só esta ocorrência", "Todas as ocorrências", "Esta e as seguintes"]
     linhas = _conversar(
