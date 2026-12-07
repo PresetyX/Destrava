@@ -1,6 +1,11 @@
 """Encaixe deterministico de tarefas Pomodoro nos horarios livres.
 
 Regras:
+- Ordem livre: uma etapa só começa depois que TODAS as suas dependências
+  terminaram (core/dependencias.py). Em cada brecha, entre as etapas liberadas,
+  vale a ordem original do plano, e entra a primeira que cabe inteira na brecha;
+  se nenhuma cabe inteira, a primeira liberada ocupa a brecha e continua depois.
+  Sem dependências informadas, cada etapa depende da anterior (a fila de antes).
 - Preservar pelo menos MINIMO_LIVRE_DIA de tempo livre APOS agendar cada tarefa.
 - Sem limite de horas fixo de projeto, desde que a reserva diaria seja preservada.
 - Nao cria nada no Google; apenas devolve a previa.
@@ -8,7 +13,8 @@ Regras:
 
 from collections import defaultdict
 from datetime import datetime, timedelta
-from destrava.core import config
+from destrava.core import config, horarios_fixos
+from destrava.core.dependencias import dependencias_da_tarefa
 from destrava.core.pomodoro import gerar_sessoes_pomodoro, minutos_de_trabalho
 
 
@@ -39,6 +45,9 @@ def periodo_acordado(dia) -> tuple[datetime, datetime]:
 def _janelas_acordadas(livres: list[dict], agora: datetime) -> list[list[datetime]]:
     """Clipa blocos a partir de agora e separa por dia, entre acordar e dormir.
 
+    Os horários fixos do perfil (config.HORARIOS_FIXOS) são descontados: o
+    planejamento nunca encaixa etapas neles.
+
     Depois do recorte, uma janela pode ficar menor que a "hora livre" da conta
     (config.DURACAO_MINIMA_LIVRE): ex.: livre das 14h às 15h, agora 14h40 e
     mínimo de 30 min. Essas sobras não contam como horário livre.
@@ -66,6 +75,8 @@ def _janelas_acordadas(livres: list[dict], agora: datetime) -> list[list[datetim
             unidas[-1][1] = max(unidas[-1][1], b)
         else:
             unidas.append([a, b])
+    # Horários fixos (aula, trabalho...) não recebem etapas de projeto.
+    unidas = horarios_fixos.descontar(unidas)
     minimo = config.DURACAO_MINIMA_LIVRE
     return [janela for janela in unidas if janela[1] - janela[0] >= minimo]
 
@@ -96,25 +107,22 @@ def _descricao_planejamento(
         if isinstance(valor, str) and valor.strip():
             linhas.append(f"{rotulo}: {valor.strip()}")
 
-    dependencia = tarefa.get("dependencia")
+    dependencias = dependencias_da_tarefa(tarefa)
 
-    if dependencia is None:
+    if dependencias is None:
         linhas.append("Dependência: Não informada.")
 
-    elif dependencia == 0:
+    elif not dependencias:
         linhas.append("Dependência: Nenhuma.")
 
     else:
-        titulo_dependencia = titulos_por_etapa.get(dependencia)
-
-        if titulo_dependencia:
-            linhas.append(
-                f"Dependência: Etapa {dependencia} — {titulo_dependencia}"
-            )
-        else:
-            linhas.append(
-                f"Dependência: Etapa {dependencia} (título não encontrado)"
-            )
+        nomes = [
+            f"Etapa {etapa} — {titulos_por_etapa[etapa]}" if titulos_por_etapa.get(etapa)
+            else f"Etapa {etapa} (título não encontrado)"
+            for etapa in dependencias
+        ]
+        rotulo = "Dependência" if len(nomes) == 1 else "Dependências"
+        linhas.append(f"{rotulo}: {'; '.join(nomes)}")
 
     linhas.append(f"Trabalho estimado: {minutos_trabalho} minutos.")
     return "\n".join(linhas)
@@ -166,6 +174,38 @@ def _maior_trabalho_que_cabe(
     return resposta
 
 
+def _dependencias_por_indice(tarefas: list[dict]) -> list[set[int]]:
+    """Para cada tarefa (pela posição), as posições das tarefas que ela espera.
+
+    Sem dependência informada, espera a anterior (fila). Uma dependência de
+    etapa que não está na lista (ex.: já concluída) não bloqueia nada.
+
+    Raises:
+        ValueError: dependência de uma etapa que vem depois (o encaixe travaria).
+    """
+    posicao_por_etapa = {
+        tarefa["etapa"]: indice for indice, tarefa in enumerate(tarefas) if "etapa" in tarefa
+    }
+    resultado: list[set[int]] = []
+    for indice, tarefa in enumerate(tarefas):
+        etapas = dependencias_da_tarefa(tarefa)
+        if etapas is None:
+            resultado.append({indice - 1} if indice else set())
+            continue
+        posicoes = set()
+        for etapa in etapas:
+            posicao = posicao_por_etapa.get(etapa)
+            if posicao is None:
+                continue
+            if posicao >= indice:
+                raise ValueError(
+                    f"A etapa {tarefa.get('etapa')} depende da etapa {etapa}, que não é anterior a ela."
+                )
+            posicoes.add(posicao)
+        resultado.append(posicoes)
+    return resultado
+
+
 def encaixar_tarefas_pomodoro(
     tarefas: list[dict],
     livres: list[dict],
@@ -173,12 +213,15 @@ def encaixar_tarefas_pomodoro(
     agora: datetime | None = None,
     usar_pomodoro: bool = True,
 ) -> tuple[list[dict], list[dict]]:
-    """Distribui as etapas sequencialmente em uma ou várias janelas livres.
+    """Distribui as etapas nas janelas livres, em ordem livre (regras no topo).
 
-    Cada etapa pode virar vários eventos (até em dias diferentes). O Pomodoro
-    é gerado novamente para cada parte. O tempo de pausa integra a duração
-    ocupada no calendário, e 2h por dia permanecem disponíveis ao estudante.
-    Não há intervalo obrigatório entre etapas.
+    Percorre as janelas em ordem cronológica. Em cada brecha, escolhe entre as
+    etapas liberadas (todas as dependências terminadas): na ordem original, a
+    primeira que cabe inteira; se nenhuma cabe, a primeira liberada ocupa o que
+    der e o resto segue na próxima brecha. Cada etapa pode virar vários eventos
+    (até em dias diferentes). O Pomodoro é gerado novamente para cada parte, o
+    tempo de pausa integra a duração ocupada no calendário, e 2h por dia
+    permanecem disponíveis ao estudante. Os eventos saem em ordem cronológica.
 
     Sem efeitos colaterais: se uma etapa não couber até o prazo, lança
     SemEspacoPomodoro e não devolve um cronograma parcial ao Supervisor.
@@ -198,41 +241,49 @@ def encaixar_tarefas_pomodoro(
     reserva = config.MINIMO_LIVRE_DIA
     janelas = [janela for janela in janelas if tempo_livre_por_dia[janela[0].date()] > reserva]
 
-    # Uma única referência global impede inverter as etapas entre dias.
-    ultimo_fim: datetime | None = None
-    eventos: list[dict] = []
-    detalhes: list[dict] = []
-
     titulos_por_etapa = {
-    tarefa["etapa"]: tarefa["titulo"]
-    for tarefa in tarefas
-    if "etapa" in tarefa
-}
+        tarefa["etapa"]: tarefa["titulo"]
+        for tarefa in tarefas
+        if "etapa" in tarefa
+    }
+    espera = _dependencias_por_indice(tarefas)
+    trabalho_total = [minutos_de_trabalho(tarefa) for tarefa in tarefas]
+    restante = list(trabalho_total)
+    concluida = [total == 0 for total in trabalho_total]
+    partes: list[list[dict]] = [[] for _ in tarefas]
 
-    for tarefa in tarefas:
-        titulo_tarefa = tarefa["titulo"]
-        story_points = tarefa.get("story_points")
-        if not isinstance(story_points, int):
-            story_points = 0
-        trabalho_total = minutos_de_trabalho(tarefa)
-        trabalho_restante = trabalho_total
-        partes: list[dict] = []
-
-        # Cada etapa usa uma janela no máximo uma vez. Não reiniciamos
-        # artificialmente o Pomodoro no mesmo intervalo para eliminar pausas.
-        for janela in janelas:
-            if trabalho_restante == 0:
-                break
+    # As janelas estão em ordem cronológica e o tempo só avança: uma etapa
+    # nunca começa antes de suas dependências terminarem.
+    for janela in janelas:
+        # Cada etapa usa uma janela no máximo uma vez: não reiniciamos o Pomodoro
+        # no mesmo intervalo para eliminar pausas. Outra etapa liberada pode
+        # usar a sobra da janela.
+        usadas_na_janela: set[int] = set()
+        while True:
             dia = janela[0].date()
-            inicio = _proximo_minuto(max(janela[0], agora, ultimo_fim or agora))
+            inicio = _proximo_minuto(max(janela[0], agora))
             saldo_utilizavel = (tempo_livre_por_dia[dia]
                                 - tempo_agendado_por_dia[dia] - reserva)
             limite = min(janela[1], inicio + saldo_utilizavel)
-            foco = _maior_trabalho_que_cabe(
-                inicio, limite, trabalho_restante, usar_pomodoro,
-            )
+            liberadas = [
+                indice for indice in range(len(tarefas))
+                if not concluida[indice] and indice not in usadas_na_janela
+                and all(concluida[d] for d in espera[indice])
+            ]
+            if not liberadas or limite <= inicio:
+                break
+
+            escolhida, foco = None, 0
+            for indice in liberadas:
+                cabe = _maior_trabalho_que_cabe(inicio, limite, restante[indice], usar_pomodoro)
+                if cabe == restante[indice]:
+                    escolhida, foco = indice, cabe
+                    break
+            if escolhida is None:
+                escolhida = liberadas[0]
+                foco = _maior_trabalho_que_cabe(inicio, limite, restante[escolhida], usar_pomodoro)
             if foco <= 0:
-                continue
+                break
 
             if usar_pomodoro:
                 sessoes = gerar_sessoes_pomodoro(inicio, foco)
@@ -241,32 +292,39 @@ def encaixar_tarefas_pomodoro(
                 sessoes = []
                 fim = inicio + timedelta(minutes=foco)
 
-            trabalho_restante -= foco
-            partes.append({
+            restante[escolhida] -= foco
+            concluida[escolhida] = restante[escolhida] == 0
+            usadas_na_janela.add(escolhida)
+            partes[escolhida].append({
                 "inicio": inicio, "fim": fim,
-                "foco": foco, "restante": trabalho_restante,
+                "foco": foco, "restante": restante[escolhida],
                 "sessoes": sessoes,
             })
             tempo_agendado_por_dia[dia] += fim - inicio
             janela[0] = fim
-            ultimo_fim = fim
 
-        if trabalho_restante > 0:
-            modo = "com Pomodoro" if usar_pomodoro else "sem Pomodoro"
-            raise SemEspacoPomodoro(
-                f"Nao ha horario suficiente para '{titulo_tarefa}' {modo}, "
-                f"mantendo {int(reserva.total_seconds() / 60)} minutos "
-                "livres por dia. Nenhum evento foi criado."
-            )
+    faltando = [indice for indice in range(len(tarefas)) if not concluida[indice]]
+    if faltando:
+        modo = "com Pomodoro" if usar_pomodoro else "sem Pomodoro"
+        raise SemEspacoPomodoro(
+            f"Nao ha horario suficiente para '{tarefas[faltando[0]]['titulo']}' {modo}, "
+            f"mantendo {int(reserva.total_seconds() / 60)} minutos "
+            "livres por dia. Nenhum evento foi criado."
+        )
 
-        # Sabemos a quantidade de partes apenas depois de terminar a etapa.
-        qtd_partes = len(partes)
-        for numero, parte in enumerate(partes, start=1):
+    agendados: list[tuple[datetime, dict, dict | None]] = []
+    for indice, tarefa in enumerate(tarefas):
+        story_points = tarefa.get("story_points")
+        if not isinstance(story_points, int):
+            story_points = 0
+        # Sabemos a quantidade de partes apenas depois de encaixar a etapa toda.
+        qtd_partes = len(partes[indice])
+        for numero, parte in enumerate(partes[indice], start=1):
             sufixo_parte = f" - Parte {numero}/{qtd_partes}" if qtd_partes > 1 else ""
-            titulo = f"[Destrava] {titulo_tarefa}{sufixo_parte}"
+            titulo = f"[Destrava] {tarefa['titulo']}{sufixo_parte}"
             if usar_pomodoro:
                 titulo += " (Pomodoro)"
-            descricao = _descricao_planejamento(tarefa, trabalho_total, titulos_por_etapa)
+            descricao = _descricao_planejamento(tarefa, trabalho_total[indice], titulos_por_etapa)
             if qtd_partes > 1:
                 descricao += (
                     f"\nParte {numero}/{qtd_partes}: {parte['foco']} minutos de trabalho nesta parte."
@@ -282,16 +340,19 @@ def encaixar_tarefas_pomodoro(
                     "\n\nDestrava - Prazo corrido (sem tecnica Pomodoro)\n"
                     "Técnica Pomodoro: não utilizada. Sem pausas Pomodoro programadas."
                 )
-            eventos.append({
+            evento = {
                 "titulo": titulo,
                 "inicio": parte["inicio"].isoformat(),
                 "fim": parte["fim"].isoformat(),
                 "descricao": descricao,
                 "story_points": story_points,
-            })
-            if usar_pomodoro:
-                detalhes.append({"titulo": titulo, "sessoes": parte["sessoes"]})
+            }
+            detalhe = {"titulo": titulo, "sessoes": parte["sessoes"]} if usar_pomodoro else None
+            agendados.append((parte["inicio"], evento, detalhe))
 
+    agendados.sort(key=lambda item: item[0])
+    eventos = [evento for _, evento, _ in agendados]
+    detalhes = [detalhe for _, _, detalhe in agendados if detalhe is not None]
     return eventos, detalhes
 
 def calcular_deficit_minimo(

@@ -3,6 +3,10 @@
  *
  *   1. Sleep: when the user goes to sleep and wakes up. Saved on the account (PUT /perfil/sono);
  *      the backend never schedules anything in that window.
+ *   1b. Fixed times besides sleep (class, work, gym): a card with days of the week and time
+ *      ranges (PUT /perfil/horarios-fixos). They live only in Destrava, not on Google Calendar;
+ *      the Supervisor warns when an event overlaps them. "Não tenho" saves an empty list.
+ *      Editable later with the "Horários fixos" menu option ("configurar horários fixos").
  *   2. Free time ("hora livre"): the shortest gap in the calendar that is worth a task
  *      (15, 30, 45, 60 min or any value from 10 to 240). Saved on the account
  *      (PUT /perfil/hora-livre); smaller gaps are never offered to the planner.
@@ -11,19 +15,24 @@
  *      GET /calibracao (known story points). The backend turns the answers into the user's
  *      minutes per story point, used for every estimate from then on.
  *
- * Answers are free text ("11 da noite", "1h30", "pular") read by the backend
+ * Answers are free text ("11 da noite", "1h30", "não sei") read by the backend
  * (POST /perfil/interpretar). "configurar sono", "configurar hora livre" and "calibrar"
  * restart a step later on. Those reconfigurations show a "Parar" button that leaves the question
  * without changing anything. The first-run questions have none.
  *
- * Calibration needs MIN_CALIBRATION_ANSWERS answers: every question shows how many are missing,
- * and the "Pular" button only appears while skipping still leaves room for the minimum.
+ * Every calibration question has "Não sei" and "Pular" buttons (both do the same): that answer is
+ * sent as null and the backend uses the dataset default for that task (its story points x 60 min).
+ * There is no minimum: the calibration can end with no answer at all.
+ *
+ * Calibration and free time ask the unit instead of guessing: "10" (minutes, hours or days?) and
+ * "2:20" (2h20 or 2 min e 20 s?) come back as buttons that can only be read one way.
  */
+import type { FixedBlock } from "@/lib/types";
 import { ApiError } from "./http";
 import type { InferenceChunk } from "./inference-service";
 import {
   type CalibrationQuestionDto,
-  MIN_CALIBRATION_ANSWERS,
+  type InterpretDto,
   MIN_FREE_SLOT_RANGE,
   type ProfileDto,
   profileService,
@@ -34,16 +43,24 @@ import {
  * The first-run questions have none; a calibration started with "calibrar" (`firstRun: false`) has it.
  */
 type Step =
-  | { kind: "sleep"; canStop: boolean }
+  /** `choices`: buttons while asking "manhã ou noite?" for an ambiguous bedtime ("10"). */
+  | { kind: "sleep"; canStop: boolean; choices?: string[] }
   | { kind: "wake"; sleep: string; canStop: boolean }
-  /** `thenCalibrate`: part of the first-run flow, calibration comes next. */
-  | { kind: "free_slot"; thenCalibrate: boolean; canStop: boolean }
+  /** Answered on the card, not by text. `firstRun`: part of the first-run questions. */
+  | { kind: "fixed_blocks"; firstRun: boolean }
+  /**
+   * `thenCalibrate`: part of the first-run flow, calibration comes next.
+   * `unitChoices`: the last answer had no unit ("30", "1:30"): buttons "30 min", "30 horas".
+   */
+  | { kind: "free_slot"; thenCalibrate: boolean; canStop: boolean; unitChoices?: string[] }
   | {
       kind: "calibration";
       questions: CalibrationQuestionDto[];
       answers: (number | null)[];
-      /** First-run calibration: no "Parar" (the minimum must be answered), only "Pular". */
+      /** First-run calibration: no "Parar", only "Não sei" and "Pular" (every answer may be skipped). */
       firstRun: boolean;
+      /** The last answer had no unit ("10", "2:20"): buttons "10 min", "10 horas", "10 dias". */
+      unitChoices?: string[];
     };
 
 type Calibration = Extract<Step, { kind: "calibration" }>;
@@ -55,6 +72,8 @@ let step: Step | null = null;
 let needsCalibration = false;
 /** The account never chose its "hora livre" (the backend uses 30 min meanwhile). */
 let needsFreeSlot = false;
+/** The account never answered the fixed-times question (asked after the sleep step). */
+let needsFixedBlocks = false;
 
 const normalize = (text: string) =>
   text
@@ -68,11 +87,20 @@ const STOP = /^(parar|para|chega|depois|mais tarde|cancelar|cancela|sair)\b/;
 const SLEEP_COMMAND = /\b(configurar|mudar|alterar|trocar|ajustar|redefinir)\b.*\b(sono|dormir|acordar)\b|\bhorarios? de sono\b/;
 const FREE_SLOT_COMMAND =
   /\b(configurar|mudar|alterar|trocar|ajustar|redefinir)\b.*\bhoras? livres?\b|^(hora livre|tempo minimo livre)$/;
+const FIXED_COMMAND =
+  /\b(configurar|mudar|alterar|trocar|ajustar|editar|redefinir)\b.*\bhorarios? fixos?\b|^horarios? fixos?$/;
 const CALIBRATE_COMMAND = /^(calibrar|recalibrar|refazer (a )?calibracao|calibrar story points?)\b/;
 
 const ASK_SLEEP =
   "**Que horas você costuma dormir?** (ex.: 23h, meia-noite, 1 da manhã)";
 const ASK_WAKE = "**E que horas você costuma acordar?** (ex.: 7h, 6:30, 8 da manhã)";
+const ASK_FIXED =
+  "**Tem algum horário fixo em que você não pode, fora o sono?** Por exemplo, aulas, trabalho ou academia.\n\n" +
+  "Adicione no cartão abaixo os dias e os horários. Eles ficam salvos só aqui no Destrava, **não são criados no " +
+  "seu Google Agenda**; quando um evento cair em um deles, eu aviso antes de agendar. Se não tiver, clique em **Não tenho**.";
+const ASK_FIXED_EDIT =
+  "Estes são os seus **horários fixos** (salvos só aqui no Destrava, não no seu Google Agenda). " +
+  "Adicione, edite ou remova no cartão abaixo e clique em **Salvar horários**.";
 /** "pular" keeps the value in force: the 30 min default, or the one already chosen. */
 const askFreeSlotText = () =>
   "**Qual o tempo mínimo que você considera como \"hora livre\" na sua agenda?** " +
@@ -83,8 +111,31 @@ const askFreeSlotText = () =>
     : "Para manter o valor atual, responda **pular**.");
 /** Quick answers for askFreeSlotText(); each one is read by POST /perfil/interpretar like typed text. */
 const FREE_SLOT_OPTIONS = ["15 min", "30 min", "45 min", "1 hora"];
-/** Button that skips a calibration question; read like the typed word (SKIP). */
-const SKIP_LABEL = "Pular";
+/** End of the first-run questions: everything the chat does, not only planning. */
+const WHAT_I_DO = [
+  "Pelo chat eu consigo:",
+  "- **Planejar** um projeto até o prazo, dividido em etapas",
+  "- **Visualizar** sua agenda e seus horários livres: \"Quais horários livres eu tenho amanhã?\"",
+  "- **Agendar** compromissos (com dia e horário de início e fim): \"Marque estudar cálculo amanhã das 14h às 16h\"",
+  "- **Editar** ou **excluir** eventos: \"Mude a reunião de sexta para das 16h às 17h\"",
+  "",
+  "Para ver tudo o que eu faço, abra o menu da sua conta (sua foto, no canto superior direito) e clique em **Funcionalidades**.",
+  "",
+  "Quer começar por um projeto? Conte onde ele roda, as funcionalidades e as tecnologias, por exemplo:",
+  "",
+  '> "Quero criar um app de receitas para celular em React Native, com backend em Node.js e banco PostgreSQL: cadastro e login, busca de receitas por ingrediente, favoritos e lista de compras. Prazo de 3 semanas."',
+  "",
+  "**Tudo pronto! Pode me falar o que você quer 👇**",
+].join("\n");
+
+/** After a reconfiguration ("calibrar"): back to whatever the user was doing. */
+const BACK_TO_WORK = "Já pode voltar a planejar projetos ou ver, agendar, editar e excluir eventos pelo chat.";
+
+/**
+ * Calibration answers for "I can't tell": both are sent as null and the backend uses the dataset
+ * default. "Pular" is there too so nobody has to admit not knowing.
+ */
+const SKIP_LABELS = ["Não sei", "Pular"];
 
 function sleepHours(sleep: string, wake: string): string {
   const toMinutes = (hhmm: string) => {
@@ -93,28 +144,6 @@ function sleepHours(sleep: string, wake: string): string {
   };
   const minutes = (toMinutes(wake) - toMinutes(sleep) + 24 * 60) % (24 * 60);
   return (Math.round((minutes / 60) * 10) / 10).toLocaleString("pt-BR");
-}
-
-/** Answers (not skipped) still missing to reach the minimum. */
-function missingAnswers(current: Calibration): number {
-  const answered = current.answers.filter((minutes) => minutes !== null).length;
-  return Math.max(0, MIN_CALIBRATION_ANSWERS - answered);
-}
-
-/** The open question may be skipped only if the ones left (after it) can still reach the minimum. */
-function canSkip(current: Calibration): boolean {
-  const leftAfterThis = current.questions.length - current.answers.length - 1;
-  return leftAfterThis >= missingAnswers(current);
-}
-
-/** Progress toward the minimum, shown under every question. */
-function progress(current: Calibration): string {
-  const missing = missingAnswers(current);
-  if (missing === 0) {
-    return `✅ Mínimo de ${MIN_CALIBRATION_ANSWERS} respostas atingido: as próximas são opcionais, mas deixam a estimativa mais precisa.`;
-  }
-  const status = `Respondidas: **${MIN_CALIBRATION_ANSWERS - missing} de ${MIN_CALIBRATION_ANSWERS}** obrigatórias.`;
-  return canSkip(current) ? status : `${status} Esta pergunta não pode ser pulada para chegar ao mínimo.`;
 }
 
 function question(current: Calibration): string {
@@ -126,13 +155,11 @@ function question(current: Calibration): string {
     `- Entregáveis: ${q.entregaveis}`,
     `- Como demonstrar: ${q.demonstracao}`,
     "",
-    `Quanto tempo você levaria para fazer isso? (ex.: 2h, 90 min, 1 dia${canSkip(current) ? ", ou **pular**" : ""})`,
-    "",
-    progress(current),
+    "Quanto tempo você levaria para fazer isso? (ex.: 2h, 90 min, 1 dia, ou **Não sei** / **Pular**)",
   ].join("\n");
 }
 
-/** `firstRun`: part of the first-run questions (only "Pular"); false for "calibrar" ("Pular" and "Parar"). */
+/** `firstRun`: part of the first-run questions ("Não sei" and "Pular"); false for "calibrar" (also "Parar"). */
 async function startCalibration(firstRun: boolean, signal?: AbortSignal): Promise<string> {
   const questions = await profileService.calibrationQuestions(signal);
   const current: Calibration = { kind: "calibration", questions, answers: [], firstRun };
@@ -141,7 +168,7 @@ async function startCalibration(firstRun: boolean, signal?: AbortSignal): Promis
   return [
     `Agora, ${questions.length} perguntas rápidas para eu calibrar quanto tempo **você** leva por story point. ` +
       "Para cada tarefa, diga quanto tempo levaria trabalhando nela sozinho. " +
-      `Responda **pelo menos ${MIN_CALIBRATION_ANSWERS}**; nas que não souber, use o botão **Pular**.${leave}`,
+      `Se não souber ou preferir não responder alguma, use **Não sei** ou **Pular**: eu uso um tempo padrão para aquela tarefa.${leave}`,
     "",
     question(current),
   ].join("\n");
@@ -157,6 +184,9 @@ export async function startOnboarding(
   const profile: ProfileDto = await profileService.get(user.email, signal);
   needsCalibration = !profile.calibracao;
   needsFreeSlot = !profile.min_free_slot_configurado;
+  // Asked only right after the sleep step of a new account: accounts configured before this
+  // question existed are not interrupted (they can use "Horários fixos" in the menu).
+  needsFixedBlocks = !profile.sono && !profile.horarios_fixos_configurado;
   const firstName = user.name.split(" ")[0];
 
   if (!profile.sono) {
@@ -182,7 +212,7 @@ export async function startOnboarding(
 
 /** True when the open question can be left with the "Parar" button. */
 function stoppable(current: Step | null): boolean {
-  if (!current) return false;
+  if (!current || current.kind === "fixed_blocks") return false;
   return current.kind === "calibration" ? !current.firstRun : current.canStop;
 }
 
@@ -193,9 +223,65 @@ export function onboardingCanStop(): boolean {
 
 /** Buttons for the question that is open right now (shown under the greeting), if any. */
 export function onboardingQuickReplies(): string[] | undefined {
-  if (step?.kind === "free_slot") return [...FREE_SLOT_OPTIONS];
-  if (step?.kind === "calibration" && canSkip(step)) return [SKIP_LABEL];
+  if (step?.kind === "free_slot") return [...(step.unitChoices ?? FREE_SLOT_OPTIONS)];
+  if (step?.kind === "sleep" && step.choices) return [...step.choices];
+  if (step?.kind === "calibration") return [...(step.unitChoices ?? []), ...SKIP_LABELS];
   return undefined;
+}
+
+/**
+ * The unit question for a duration that can be read more than one way, or null when there is no
+ * doubt. Each button goes back to /perfil/interpretar and is read without doubt:
+ *   "10"   -> "**10** o quê?"                 ["10 min", "10 horas", "10 dias"]
+ *   "2:20" -> "2 horas e 20 minutos ou ...?"  ["2h20", "2 min e 20 s"]
+ * `withDays`: calibration offers days (8 h of work); free time does not.
+ */
+function unitQuestion(read: InterpretDto, withDays: boolean): { text: string; choices: string[] } | null {
+  if (read.sem_unidade !== undefined) {
+    const n = String(read.sem_unidade).replace(".", ",");
+    const choices = [`${n} min`, `${n} horas`, ...(withDays ? [`${n} dias`] : [])];
+    return {
+      text:
+        `**${n}** o quê? Escolha a unidade ou responda com ela (ex.: ${choices.map((c) => `**${c}**`).join(", ")}).` +
+        (withDays ? " Um dia conta como 8 horas de trabalho." : ""),
+      choices,
+    };
+  }
+  if (read.relogio) {
+    const [a, b] = read.relogio;
+    const clock = `${a}:${String(b).padStart(2, "0")}`;
+    // The same "a:b" read as hours:minutes and as minutes:seconds.
+    const unit = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+    const [hours, minutes, seconds] = [unit(a, "hora", "horas"), unit(b, "minuto", "minutos"), unit(b, "segundo", "segundos")];
+    const asHours =
+      a === 0 ? [`${b} min`, minutes] : b === 0 ? [`${a}h`, hours] : [`${a}h${String(b).padStart(2, "0")}`, `${hours} e ${minutes}`];
+    const asMinutes =
+      a === 0
+        ? [`${b} s`, seconds]
+        : b === 0
+          ? [`${a} min`, unit(a, "minuto", "minutos")]
+          : [`${a} min e ${b} s`, `${unit(a, "minuto", "minutos")} e ${seconds}`];
+    return {
+      text: `**${clock}** quer dizer **${asHours[1]}** ou **${asMinutes[1]}**? Escolha uma opção ou responda com a unidade.`,
+      choices: [asHours[0], asMinutes[0]],
+    };
+  }
+  return null;
+}
+
+/**
+ * A bedtime written so it can only mean one hour (it goes back to /perfil/interpretar):
+ * "10:00" -> "10h da manhã", "22:00" -> "22h", "00:00" -> "meia-noite", "12:30" -> "meio-dia e meia".
+ */
+function unambiguousTime(hhmm: string): string {
+  const [hour, minute] = hhmm.split(":").map(Number);
+  if (hour === 0 && minute === 0) return "meia-noite";
+  if (hour === 0 && minute === 30) return "meia-noite e meia";
+  if (hour === 12 && minute === 0) return "meio-dia";
+  if (hour === 12 && minute === 30) return "meio-dia e meia";
+  const base = minute ? `${hour}h${String(minute).padStart(2, "0")}` : `${hour}h`;
+  if (hour === 12) return `${base} da tarde`;
+  return hour > 0 && hour < 12 ? `${base} da manhã` : base;
 }
 
 /** The account whose questions are half-answered (the greeting must be shown again), or null. */
@@ -209,6 +295,7 @@ export function resetOnboarding(): void {
   account = null;
   needsCalibration = false;
   needsFreeSlot = false;
+  needsFixedBlocks = false;
 }
 
 /** After "Restaurar padrões": any half-answered question is dropped, nothing is pending any more. */
@@ -216,13 +303,20 @@ export function profileRestored(): void {
   step = null;
   needsCalibration = false;
   needsFreeSlot = false;
+  needsFixedBlocks = false;
 }
 
 /** True when this message answers an onboarding question (or asks to redo one). */
 export function routeToOnboarding(text: string): boolean {
   if (!email) return false;
   const t = normalize(text);
-  return step !== null || SLEEP_COMMAND.test(t) || FREE_SLOT_COMMAND.test(t) || CALIBRATE_COMMAND.test(t);
+  return (
+    step !== null ||
+    SLEEP_COMMAND.test(t) ||
+    FREE_SLOT_COMMAND.test(t) ||
+    FIXED_COMMAND.test(t) ||
+    CALIBRATE_COMMAND.test(t)
+  );
 }
 
 function* say(text: string): Generator<InferenceChunk> {
@@ -254,8 +348,16 @@ async function* answerSleep(
     yield* keepSleep(signal);
     return;
   }
-  const sleep = await profileService.interpret(text, "dormir", signal);
+  const { valor: sleep, opcoes } = await profileService.interpretDetailed(text, "dormir", signal);
+  if (opcoes && opcoes.length > 1) {
+    // "10" may be 10h or 22h: never guess the bedtime, ask with one button per reading.
+    const choices = opcoes.map(unambiguousTime);
+    step = { kind: "sleep", canStop: current.canStop, choices };
+    yield* say(`Você dorme às **${choices[0]}** ou às **${choices[1]}**?`);
+    return;
+  }
   if (typeof sleep !== "string") {
+    step = { kind: "sleep", canStop: current.canStop };
     yield* say(`Não consegui entender esse horário. ${ASK_SLEEP}`);
     return;
   }
@@ -289,8 +391,19 @@ async function* answerWake(
   const saved =
     `Pronto, salvei na sua conta: você dorme das **${sleep}** às **${wake}** (${sleepHours(sleep, wake)} h). ` +
     "Não vou marcar nada nesse período.";
+  if (needsFixedBlocks && !current.canStop) {
+    step = { kind: "fixed_blocks", firstRun: true };
+    yield* say(`${saved}\n\n${ASK_FIXED}`);
+    yield { type: "fixed_blocks_request", request: { mode: "setup", blocks: [] } };
+    return;
+  }
+  yield* nextFirstRunStep(saved, current.canStop, signal);
+}
+
+/** First-run questions after sleep (and fixed times): free time, then calibration, then done. */
+async function* nextFirstRunStep(saved: string, canStop: boolean, signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
   if (needsFreeSlot) {
-    step = { kind: "free_slot", thenCalibrate: needsCalibration, canStop: current.canStop };
+    step = { kind: "free_slot", thenCalibrate: needsCalibration, canStop };
     yield* askFreeSlot(`${saved}\n\n${askFreeSlotText()}`);
     return;
   }
@@ -326,7 +439,16 @@ async function* answerFreeSlot(
       : `Tudo bem, mantive sua hora livre em **${formatMinutes(current)}**.`;
     saved += " Para mudar, escreva **configurar hora livre**.";
   } else {
-    const minutes = await profileService.interpret(text, "duracao", signal);
+    current.unitChoices = undefined;
+    const read = await profileService.interpretDetailed(text, "minutos", signal);
+    const unit = unitQuestion(read, false);
+    if (unit) {
+      // "30" or "1:30": minutes or hours? Ask instead of guessing.
+      current.unitChoices = unit.choices;
+      yield* say(unit.text);
+      return;
+    }
+    const minutes = read.valor;
     if (typeof minutes !== "number") {
       yield* askFreeSlot(`Não entendi esse tempo. ${askFreeSlotText()}`);
       return;
@@ -372,40 +494,33 @@ async function* answerCalibration(
 ): AsyncGenerator<InferenceChunk> {
   const t = normalize(text);
   if (STOP.test(t) && current.firstRun) {
-    // First run: the calibration must be answered (no "Parar"); the minimum is small.
-    yield* say(
-      `Para estimar seus tempos preciso de pelo menos **${MIN_CALIBRATION_ANSWERS} respostas** nesta primeira calibração. ` +
-        "Se não souber esta, use **Pular**.\n\n" +
-        question(current),
-    );
+    // First run: no "Parar", but nothing blocks either: "Não sei" moves on with the default time.
+    yield* say(`Se não souber responder, use **Não sei** ou **Pular**: eu uso um tempo padrão.\n\n${question(current)}`);
     return;
   }
   if (STOP.test(t)) {
     step = null;
     yield* say(
-      `Tudo bem! ${await keptCalibration(signal)} Quando quiser, escreva **calibrar**. ` +
-        "Já pode me pedir um projeto ou perguntar pela sua agenda.",
+      `Tudo bem! ${await keptCalibration(signal)} Quando quiser, escreva **calibrar**. ${BACK_TO_WORK}`,
     );
     return;
   }
 
-  if (SKIP.test(t) && !canSkip(current)) {
-    const missing = missingAnswers(current);
-    yield* say(
-      `Esta não pode ser pulada: ${missing === 1 ? "falta 1 resposta" : `faltam ${missing} respostas`} ` +
-        `para o mínimo de ${MIN_CALIBRATION_ANSWERS} e não sobram perguntas suficientes. ` +
-        "Dê sua melhor estimativa (ex.: 2h, 90 min, 1 dia).\n\n" +
-        question(current),
-    );
-    return;
-  }
-
+  current.unitChoices = undefined;
   let minutes: number | null = null;
   if (!SKIP.test(t)) {
-    const value = await profileService.interpret(text, "duracao", signal);
+    const read = await profileService.interpretDetailed(text, "duracao", signal);
+    const unit = unitQuestion(read, true);
+    if (unit) {
+      // "10" (minutes, hours or days?) or "2:20" (2h20 or 2 min e 20 s?): ask instead of guessing.
+      current.unitChoices = unit.choices;
+      yield* say(unit.text);
+      return;
+    }
+    const value = read.valor;
     if (typeof value !== "number") {
       yield* say(
-        "Não entendi esse tempo. Responda algo como **2h**, **45 min**, **1 dia** ou **pular**.\n\n" +
+        "Não entendi esse tempo. Responda algo como **2h**, **45 min**, **1 dia** ou use **Não sei** / **Pular**.\n\n" +
           question(current),
       );
       return;
@@ -429,14 +544,78 @@ async function* answerCalibration(
   }
   needsCalibration = false;
   const profile = await profileService.get(email!, signal);
-  yield* say(
-    `Calibrado! Para você, cada story point vale cerca de **${profile.minutos_por_story_point} min** de trabalho. ` +
-      "Vou usar isso para estimar e encaixar suas tarefas na agenda. Já pode me pedir seu primeiro projeto!",
-  );
+  const answered = current.answers.filter((minutes) => minutes !== null).length;
+  const calibrated =
+    (answered === 0
+      ? `Calibrado com o tempo padrão: cada story point vale **${profile.minutos_por_story_point} min** de trabalho. ` +
+        "Quando quiser ajustar ao seu ritmo, escreva **calibrar**."
+      : `Calibrado! Para você, cada story point vale cerca de **${profile.minutos_por_story_point} min** de trabalho.`) +
+    " Vou usar isso para estimar e encaixar suas tarefas na agenda.";
+  yield* say(current.firstRun ? `${calibrated}\n\n${WHAT_I_DO}` : `${calibrated} ${BACK_TO_WORK}`);
+  // End of the initial profile setup: the guided tour of the interface opens.
+  if (current.firstRun) yield { type: "start_tutorial" };
+}
+
+/**
+ * The fixed-times card was answered: `blocks` to save (possibly edited), or null for
+ * "Não tenho" (first run: saves an empty list) / "Cancelar" (menu: keeps what was saved).
+ */
+export async function* fixedBlocksAnswered(blocks: FixedBlock[] | null, signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
+  const current = step;
+  if (current?.kind !== "fixed_blocks" || !email) {
+    yield* say("Esse cartão era de uma configuração anterior. Para mudar seus horários fixos, use **Horários fixos** no menu da conta.");
+    return;
+  }
+  if (blocks === null && !current.firstRun) {
+    step = null;
+    yield* say("Tudo bem, mantive seus horários fixos como estavam.");
+    return;
+  }
+  const toSave = blocks ?? [];
+  try {
+    await profileService.saveFixedBlocks(email, toSave, signal);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 422) throw error;
+    // Invalid block: the card comes back with what the user had filled in.
+    yield* say(`${error.message} Ajuste no cartão abaixo.`);
+    yield { type: "fixed_blocks_request", request: { mode: current.firstRun ? "setup" : "edit", blocks: toSave } };
+    return;
+  }
+  const saved = toSave.length
+    ? "Anotado! Quando um evento cair em um desses horários, eu aviso antes de agendar. Eles ficam salvos só aqui " +
+      "no Destrava, não no seu Google Agenda. Para mudar depois, use **Horários fixos** no menu da conta."
+    : "Tudo bem, sem horários fixos. Se precisar, adicione depois em **Horários fixos** no menu da conta.";
+  if (!current.firstRun) {
+    step = null;
+    yield* say(`${saved} ${BACK_TO_WORK}`);
+    return;
+  }
+  needsFixedBlocks = false;
+  yield* nextFirstRunStep(saved, false, signal);
+  yield* tail();
+}
+
+/** Buttons of whatever question is open now: quick answers and, when it can be left, "Parar". */
+function* tail(): Generator<InferenceChunk> {
+  const options = onboardingQuickReplies();
+  if (options) yield { type: "quick_replies", options };
+  if (stoppable(step)) yield { type: "stop_option" };
 }
 
 export async function* onboardingStream(text: string, signal?: AbortSignal): AsyncGenerator<InferenceChunk> {
   const t = normalize(text);
+  if (FIXED_COMMAND.test(t)) {
+    step = { kind: "fixed_blocks", firstRun: false };
+    const profile = await profileService.get(email!, signal);
+    yield* say(ASK_FIXED_EDIT);
+    yield { type: "fixed_blocks_request", request: { mode: "edit", blocks: profile.horarios_fixos ?? [] } };
+    return;
+  }
+  if (step?.kind === "fixed_blocks") {
+    // The chat is blocked while the card waits; a typed answer just points back to it.
+    yield* say("Responda no cartão de **Horários fixos** acima.");
+    return;
+  }
   if (SLEEP_COMMAND.test(t)) {
     step = { kind: "sleep", canStop: true };
     yield* say(ASK_SLEEP);
@@ -449,9 +628,7 @@ export async function* onboardingStream(text: string, signal?: AbortSignal): Asy
   else if (step?.kind === "wake") yield* answerWake(step, text, signal);
   else if (step?.kind === "free_slot") yield* answerFreeSlot(step, text, signal);
   else if (step?.kind === "calibration") yield* answerCalibration(step, text, signal);
-  // Whatever question is open now: its quick answers ("15 min"…, "Pular") and, when it can be
+  // Whatever question is open now: its quick answers ("15 min"…, "Não sei") and, when it can be
   // left, the "Parar" button.
-  const options = onboardingQuickReplies();
-  if (options) yield { type: "quick_replies", options };
-  if (stoppable(step)) yield { type: "stop_option" };
+  yield* tail();
 }

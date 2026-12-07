@@ -22,9 +22,11 @@ O frontend só fala com esta API. Erros de validação voltam como `422`; as rot
 | Rota | O que faz |
 |---|---|
 | `POST /chat/stream` | Chat com o [Supervisor](supervisor.md). Entrada: `{"modelo", "sistema", "mensagens": [{"papel", "conteudo"}]}`. Saída: NDJSON |
-| `POST /chat/confirmar` | Clique em Sim ou Não. Entrada: `{"confirmado": true ou false}`. Saída: NDJSON. No chat web, texto digitado não confirma |
+| `POST /chat/confirmar` | Clique em Confirmar/Cancelar do cartão (ou Sim/Não). Entrada: `{"confirmado": true ou false, "valores"?: {"inicio": "2026-12-03T14:00", "fim": "2026-12-03T15:00"}}` (dia e horário corrigidos no cartão, no fuso do projeto). Saída: NDJSON; o cartão chega como `{"tipo": "pedir_formulario", "formulario": {...}}` em visualizar, criar, editar e excluir (antes de editar ou excluir, vem um cartão `{"acao": "buscar", "operacao", "titulo", "data", "hora"}` para confirmar qual evento procurar, respondido com `"valores": {"data": "2026-12-03", "hora": "10:45" ou ""}`; na edição, `inicio`/`fim` só quando o horário muda; em criar/editar, `sobreposicoes` lista os eventos que já ocupam parte do horário, sem impedir a confirmação). No chat web, texto digitado não confirma |
 | `POST /chat/reiniciar` | Zera as confirmações pendentes (nova conversa) |
 | `POST /projetos/agendar` | `{prazo, tarefas}`: classifica o prazo e devolve a prévia, sem criar nada |
+| `POST /projetos/agendar/autorizar-dia-inteiro` | `{confirmado, dias?}`: responde à pergunta dos dias ocupados o dia inteiro (status `autorizacao_dia_inteiro`). `dias` são as datas `AAAA-MM-DD` liberadas (sem a lista, todas). Devolve a prévia; se a escolha mudar a classificação do prazo, vem `prazo_alterado: true` e `classificacao_original` |
+| `POST /projetos/agendar/simular-dia-inteiro` | `{dias}`: classificação do prazo liberando só esses dias (o cartão chama a cada clique). Não responde à pergunta nem cria nada |
 | `POST /projetos/agendar/confirmar` | `{confirmado}`: cria os eventos da prévia (ou cancela) |
 
 Linhas do NDJSON de `/chat/stream`:
@@ -46,7 +48,7 @@ Linhas do NDJSON de `/chat/stream`:
 |---|---|
 | `POST /projetos` | `{texto, prazo?}`: Planejador + story points ([`planejador.md`](planejador.md)). Erros: `422` (entrada ou prazo inválido, ou prazo que já passou), `502` (resposta da IA fora do contrato), `503` (Ollama ou serviço de story points fora do ar) |
 | `POST /prazos/interpretar` | Lê um prazo escrito em texto ("até amanhã", "20/12") |
-| `GET /calibracao`, `POST /calibracao` | As 10 tarefas da calibração e o envio dos tempos (ver README) |
+| `GET /calibracao`, `POST /calibracao` | As 10 tarefas da calibração e o envio dos tempos (minutos de cada tarefa; `null` = "Não sei" ou "Pular", que vale story points x 60 min). Sem mínimo de respostas |
 
 ## Perfil (`backend/perfil.py`)
 
@@ -54,9 +56,10 @@ Linhas do NDJSON de `/chat/stream`:
 |---|---|
 | `GET /perfil` | Perfil da conta (`?email=`): sono, hora livre (`min_free_slot_minutes`, `min_free_slot_configurado`), calibração e se o onboarding está pendente |
 | `PUT /perfil/sono` | Salva a hora de dormir e de acordar (texto livre aceito) |
+| `PUT /perfil/horarios-fixos` | Salva os horários fixos fora do sono (aula, trabalho...), que não estão no Google Agenda: `{"horarios": [{"nome"?: "Aula", "dias": [0, 2, 4], "inicio": "19:00", "fim": "22:30"}]}` (0 = segunda; fim antes do início vira a noite; lista vazia = "Não tenho"). O Supervisor avisa como sobreposição (`"fixo": true`) quando um evento cai neles |
 | `PUT /perfil/hora-livre` | Salva `min_free_slot_minutes` (inteiro de 10 a 240): menor brecha da agenda que conta como horário livre. Sem esse campo no perfil, vale 30 |
 | `POST /perfil/restaurar` | Volta sono (22h-6h), hora livre (30 min) e story point (60 min) aos valores de fábrica. Grava os padrões no perfil, então o chat não refaz as perguntas iniciais |
-| `POST /perfil/interpretar` | Lê uma resposta do onboarding (horário ou duração) |
+| `POST /perfil/interpretar` | Lê uma resposta do onboarding (`tipo`: `dormir`, `acordar`, `duracao` ou `minutos`). Resposta ambígua volta com `valor: null` e o que perguntar: `opcoes` (ex.: "10" para dormir → `["10:00", "22:00"]`) `sem_unidade` (ex.: "10" → minutos, horas ou dias?) ou `relogio` (ex.: "2:20" → `[2, 20]`: 2h20 ou 2 min e 20 s?). `duracao` (calibração) e `minutos` (hora livre) perguntam do mesmo jeito |
 
 O perfil fica em `data/perfis.json` por e-mail, até o banco de dados dos story points ficar pronto.
 

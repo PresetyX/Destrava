@@ -1,48 +1,46 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { CalendarPlus, Eye, GraduationCap, type LucideIcon, Target } from "lucide-react";
+import { CalendarPlus, Eye, type LucideIcon, Target } from "lucide-react";
 import { LogoMark } from "@/components/ui/logo";
 import { useChatStore } from "@/store/chat-store";
-import { useUiStore } from "@/store/ui-store";
 
 interface Suggestion {
   icon: LucideIcon;
   title: string;
-  /** Text shown on the card; sent as a chat message unless `manual` is set. */
+  /** Sent as a chat message when the card is clicked. Complete on purpose: no follow-up question. */
   prompt: string;
-  /** Opens the manual creation form instead of sending a message. */
-  manual?: boolean;
+  /** Takes the whole row (long examples). */
+  wide?: boolean;
 }
 
+/**
+ * One example per thing the chat does. Each one is complete, so it runs without a follow-up:
+ * the project says where it runs, its features and technologies, and a relative deadline (never
+ * outdated); the event has a day plus start and end time (the Supervisor never guesses them).
+ */
 const SUGGESTIONS: Suggestion[] = [
   {
     icon: Target,
-    title: "Planejar um projeto até o prazo",
+    title: "Planejar um projeto",
     prompt:
-      "Quero criar um projeto de inteligência artificial para análise de sentimentos em redes sociais, com prazo até 31/12/2026",
-  },
-  {
-    icon: GraduationCap,
-    title: "Blocos de foco na semana",
-    prompt: "Monte um plano para eu fazer meu TCC, tenho 10 horas livres esta semana",
+      "Quero criar um app de receitas para celular em React Native, com backend em Node.js e banco PostgreSQL: cadastro e login, busca de receitas por ingrediente, favoritos e lista de compras. Prazo de 3 semanas.",
+    wide: true,
   },
   {
     icon: Eye,
-    title: "Ver horários livres",
+    title: "Ver a agenda",
     prompt: "Quais horários livres eu tenho amanhã?",
   },
   {
     icon: CalendarPlus,
-    title: "Compromisso simples",
-    prompt: "Crie manualmente no painel Agenda",
-    manual: true,
+    title: "Marcar um compromisso",
+    prompt: "Marque estudar cálculo amanhã das 14h às 16h",
   },
 ];
 
 export function EmptyState({ userFirstName }: { userFirstName: string }) {
   const sendMessage = useChatStore((state) => state.sendMessage);
-  const openCreateForm = useUiStore((state) => state.openCreateForm);
 
   return (
     <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-10 text-center">
@@ -73,21 +71,22 @@ export function EmptyState({ userFirstName }: { userFirstName: string }) {
         transition={{ delay: 0.18, duration: 0.5 }}
         className="mt-3 text-muted"
       >
-        Descreva o projeto e o prazo: eu divido em etapas com story points. Ou diga quantas horas livres tem e eu monto blocos de foco na agenda.
+        Descreva um projeto e o prazo que eu divido em etapas e encaixo na sua agenda. Também posso mostrar seus
+        horários livres e agendar, editar ou excluir compromissos, tudo pelo chat.
       </motion.p>
 
       <ul className="mt-9 grid w-full gap-3 text-left sm:grid-cols-2">
-        {SUGGESTIONS.map(({ icon: Icon, title, prompt, manual }, index) => (
+        {SUGGESTIONS.map(({ icon: Icon, title, prompt, wide }, index) => (
           <motion.li
             key={title}
+            className={wide ? "sm:col-span-2" : undefined}
             initial={{ opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.25 + index * 0.07, duration: 0.45 }}
           >
             <button
               type="button"
-              onClick={() => (manual ? openCreateForm() : void sendMessage(prompt))}
-              aria-haspopup={manual ? "dialog" : undefined}
+              onClick={() => void sendMessage(prompt)}
               className="group flex h-full w-full items-start gap-3 rounded-2xl border border-purple-500/20 bg-ink-900/70 p-4 text-left transition hover:-translate-y-0.5 hover:border-violet-400/60 hover:bg-violet-600/10 hover:shadow-[0_10px_40px_-16px_rgb(189_147_249/0.9)]"
             >
               <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-violet-600/20 text-violet-300 transition group-hover:bg-violet-500 group-hover:text-ink-950">
@@ -95,9 +94,7 @@ export function EmptyState({ userFirstName }: { userFirstName: string }) {
               </span>
               <span>
                 <span className="block text-sm font-medium text-white">{title}</span>
-                <span className="mt-0.5 block text-sm text-muted">
-                  {manual ? prompt : `“${prompt}”`}
-                </span>
+                <span className="mt-0.5 block text-sm text-muted">“{prompt}”</span>
               </span>
             </button>
           </motion.li>

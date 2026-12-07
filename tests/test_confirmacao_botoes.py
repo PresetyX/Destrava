@@ -29,7 +29,9 @@ def cenario(monkeypatch):
     criador = MagicMock()
     criador.executar_json.side_effect = lambda e: {"status": "sucesso", "dados": {"evento": {"id": "1", **e}}}
     llm = MagicMock()
-    supervisor = AgenteSupervisor(visualizador=MagicMock(), criador=criador, consultar_llm=llm)
+    visualizador = MagicMock()
+    visualizador.executar_json.return_value = {"status": "sucesso", "dados": {"ocupados": []}}
+    supervisor = AgenteSupervisor(visualizador=visualizador, criador=criador, consultar_llm=llm)
     supervisor.verificar_disponibilidade = MagicMock(return_value=True)
     monkeypatch.setattr(chat, "perguntar", llm)
     app = FastAPI()

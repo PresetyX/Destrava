@@ -3,20 +3,21 @@
 import { AnimatePresence, motion } from "framer-motion";
 import {
   BookOpenText,
+  Brain,
   CalendarDays,
-  CalendarX2,
+  CalendarPlus,
   ChevronDown,
   CircleCheck,
   CircleDashed,
   CircleX,
-  Cpu,
   Eye,
-  Hand,
+  Gauge,
+  GitFork,
+  ListChecks,
   type LucideIcon,
   MessageSquareText,
   Network,
-  RefreshCw,
-  Target,
+  Timer,
   Workflow,
   Wrench,
 } from "lucide-react";
@@ -83,57 +84,56 @@ interface Capability {
   title: string;
   summary: string;
   details: string;
-  example: string;
+  /** What to type in the chat; omitted when the feature is not a chat request. */
+  example?: string;
 }
 
 const CAPABILITIES: Capability[] = [
   {
-    icon: Target,
-    title: "Metas viram blocos de foco",
-    summary: "Diga a meta e o tempo que você tem. O plano sai pronto.",
+    icon: ListChecks,
+    title: "Projetos viram etapas",
+    summary: "Descreva o projeto e o prazo. O plano sai em etapas.",
     details:
-      "O Destrava divide o projeto em etapas, calcula quantos blocos cabem nas suas horas livres e agenda todos de uma vez no Google Agenda, sem conflito com o que já existe.",
-    example: "Monte um plano para eu fazer meu TCC, tenho 10 horas livres esta semana",
+      "O Planejador divide o projeto em etapas pequenas e completas, cada uma com objetivo, entregáveis e como demonstrar. Uma rede neural estima os story points, e o tempo de cada um vem da sua calibração. Quanto mais detalhes (onde roda, funcionalidades, tecnologias), melhor o plano.",
+    example:
+      "Quero criar um app de receitas para celular em React Native, com backend em Node.js: cadastro e login, busca por ingrediente e favoritos. Prazo de 3 semanas.",
   },
   {
-    icon: RefreshCw,
-    title: "Replanejamento adaptativo",
-    summary: "A semana mudou? O plano muda junto.",
+    icon: Timer,
+    title: "Encaixe na sua agenda",
+    summary: "As etapas vão para os seus horários livres, com Pomodoro.",
     details:
-      "Ganhou ou perdeu tempo, é só avisar. O Destrava mantém os blocos que ainda fazem sentido, ajusta os demais e encaixa ou remove o que for preciso.",
-    example: "Consegui mais 2 horas, agora tenho 12 horas livres esta semana",
+      "O Supervisor classifica o prazo: tranquilo (cabe com Pomodoro), corrido (cabe sem Pomodoro) ou impossível (nada é criado). Ele respeita o seu horário de sono e o tempo mínimo de hora livre, mantém 2 horas livres por dia e mostra a prévia antes de criar qualquer evento.",
   },
   {
-    icon: CalendarX2,
-    title: "Desmarcar sem culpa",
-    summary: "Sem tempo nesta semana? Libere a agenda em um pedido.",
+    icon: GitFork,
+    title: "Você define as dependências",
+    summary: "Marque o que precisa vir antes; o resto anda em qualquer ordem.",
     details:
-      "O Destrava remove apenas os blocos do plano que ele mesmo criou. Seus compromissos manuais nunca são tocados, e o plano pode ser remontado quando você voltar.",
-    example: "Não tenho mais tempo para fazer o TCC esta semana, desmarque tudo",
-  },
-  {
-    icon: Hand,
-    title: "Controle manual sempre",
-    summary: "Compromissos simples são seus: crie, edite e exclua no painel.",
-    details:
-      "A IA não executa comandos diretos como “crie um evento às 15h”. Isso não combate a procrastinação. Para compromissos avulsos existe o painel Agenda, com formulário, edição e exclusão com confirmação.",
-    example: "Crie um evento para 15h → use o painel manual",
+      "A IA sugere de quais etapas cada uma depende, e você corrige clicando nos números do cartão do plano. Etapas independentes ocupam brechas curtas da agenda; uma etapa só começa quando todas as suas dependências terminam.",
   },
   {
     icon: Eye,
-    title: "Horários livres",
-    summary: "Descubra quanto tempo você realmente tem.",
+    title: "Ver a agenda",
+    summary: "Horários livres, eventos de um dia e conflitos.",
     details:
-      "A ferramenta de visualização lê seus eventos, considera seus horários de sono e devolve os intervalos livres e os conflitos. É somente leitura: nada é alterado.",
+      "A ferramenta de visualização lê seus eventos, desconta o horário de sono e as brechas menores que a sua hora livre, e devolve os intervalos livres e os conflitos. É somente leitura: nada é alterado.",
     example: "Quais horários livres eu tenho amanhã?",
   },
   {
-    icon: Cpu,
-    title: "Escolher o modelo",
-    summary: "Gemma no seu dispositivo ou na nuvem, você decide.",
+    icon: CalendarPlus,
+    title: "Agendar, editar e excluir",
+    summary: "Compromissos pelo chat ou pelo painel, sempre com confirmação.",
     details:
-      "Use o Gemma 2B local para manter tudo no dispositivo, ou os modelos Gemma 4 em nuvem quando precisar de mais desempenho ou precisão. A troca é feita a qualquer momento no chat.",
-    example: "Trocar para Gemma 4 26B A4B",
+      "Peça um evento com o dia e os horários de início e fim, mude o horário de um compromisso ou apague um evento. O Supervisor mostra o que vai mudar num cartão editável, avisa se o horário se sobrepõe a outro evento e espera a sua confirmação. Um evento por pedido; no painel Agenda você faz o mesmo à mão.",
+    example: "Marque estudar cálculo amanhã das 14h às 16h",
+  },
+  {
+    icon: Gauge,
+    title: "Ajustado ao seu ritmo",
+    summary: "Sono, hora livre e story points do seu jeito.",
+    details:
+      "Na primeira conversa você informa quando dorme, o tempo mínimo de uma hora livre e calibra quanto tempo leva por story point. Ao concluir uma etapa no painel, o tempo real ajusta as próximas estimativas. Tudo pode ser refeito no menu da conta.",
   },
 ];
 
@@ -190,12 +190,14 @@ function CapabilityCard({ capability, index }: { capability: Capability; index: 
           >
             <div className="px-6 pb-6">
               <p className="text-sm leading-relaxed text-slate-300">{capability.details}</p>
-              <p className="mt-4 flex items-start gap-2 rounded-xl border border-purple-500/20 bg-ink-950/70 px-3.5 py-2.5 text-sm text-violet-200">
-                <MessageSquareText className="mt-0.5 size-4 shrink-0 text-violet-400" aria-hidden="true" />
-                <span>
-                  <span className="sr-only">Exemplo de pedido: </span>“{capability.example}”
-                </span>
-              </p>
+              {capability.example && (
+                <p className="mt-4 flex items-start gap-2 rounded-xl border border-purple-500/20 bg-ink-950/70 px-3.5 py-2.5 text-sm text-violet-200">
+                  <MessageSquareText className="mt-0.5 size-4 shrink-0 text-violet-400" aria-hidden="true" />
+                  <span>
+                    <span className="sr-only">Exemplo de pedido: </span>“{capability.example}”
+                  </span>
+                </p>
+              )}
             </div>
           </motion.div>
         )}
@@ -224,8 +226,8 @@ const LAYERS: Layer[] = [
     name: "Chat",
     role: "Onde você pede",
     description:
-      "Você descreve a meta e o tempo disponível em texto livre. A interface mostra a resposta em tempo real e transforma cada plano em um cartão com os blocos agendados.",
-    tags: ["Linguagem natural", "Respostas em tempo real", "Cartões de plano"],
+      "Você escreve em português do dia a dia. A resposta chega em tempo real, o plano vira um cartão em que você ajusta as dependências, e antes de consultar ou mudar a agenda você confere o dia e o horário num cartão editável.",
+    tags: ["Linguagem natural", "Respostas em tempo real", "Confirmação editável"],
   },
   {
     id: "supervisor",
@@ -233,8 +235,8 @@ const LAYERS: Layer[] = [
     name: "Supervisor",
     role: "Quem interpreta",
     description:
-      "O Supervisor usa o modelo Gemma escolhido para separar planejamento de comando direto. Pedidos de planejamento são entregues ao Planejador; comandos diretos são recusados e encaminhados ao painel manual.",
-    tags: ["Gemma 2B local", "Gemma 4 na nuvem", "Só planejamento"],
+      "O Supervisor lê cada mensagem com o modelo Gemma escolhido e decide a ação: consultar a agenda, criar, editar ou excluir um evento, ou passar o pedido de projeto ao Planejador. Depois, classifica o prazo do plano e encaixa as etapas nos horários livres.",
+    tags: ["Gemma 4 E2B, 12B ou 26B A4B", "Visualizar, criar, editar e excluir", "Classifica o prazo"],
   },
   {
     id: "planner",
@@ -242,8 +244,17 @@ const LAYERS: Layer[] = [
     name: "Planejador",
     role: "Quem monta o plano",
     description:
-      "O Planejador transforma a meta em etapas com dependências e story points, usando o contexto do RAG. Junto com o Supervisor, é um dos dois agentes do Destrava: os dois usam LLM para decidir o que fazer.",
-    tags: ["Etapas do projeto", "Story points", "Usa o RAG"],
+      "O Planejador transforma a descrição do projeto em etapas, com uma dependência sugerida para cada uma, usando o contexto do RAG. Junto com o Supervisor, é um dos dois agentes do Destrava: os dois usam LLM para decidir o que fazer.",
+    tags: ["Etapas do projeto", "Dependências sugeridas", "Usa o RAG"],
+  },
+  {
+    id: "estimate",
+    icon: Brain,
+    name: "Story points",
+    role: "Quem estima o esforço",
+    description:
+      "Uma rede neural treinada lê cada etapa e estima os story points, no lugar do palpite do LLM. Quantos minutos vale um story point depende de você: vem da calibração e é ajustado a cada etapa concluída.",
+    tags: ["BGE-M3", "Rede neural (MLP)", "Calibração por conta"],
   },
   {
     id: "tools",
@@ -260,7 +271,7 @@ const LAYERS: Layer[] = [
     name: "RAG",
     role: "De onde vem o contexto",
     description:
-      "A base de conhecimento é dividida em trechos, indexada em um banco vetorial Chroma e consultada por busca híbrida: palavras-chave mais significado. O Planejador usa esses trechos para montar planos melhores.",
+      "A base de conhecimento do Planejador, com 15 documentos de projetos e padrões, é dividida em trechos, indexada em um banco vetorial Chroma e consultada por busca híbrida: palavras-chave mais significado.",
     tags: ["LangChain", "Chroma", "Embeddings", "Busca híbrida"],
   },
   {
@@ -394,7 +405,7 @@ const FLOW_STEPS = [
   {
     key: "validacao",
     title: "Validação",
-    text: "Confere título, datas e horários de cada bloco. Recusa eventos no passado ou com fim antes do início.",
+    text: "Confere título, datas e horários de cada evento. Recusa eventos no passado ou com fim antes do início.",
   },
   {
     key: "google_calendar",
@@ -422,20 +433,20 @@ const SCENARIOS: Record<
   }
 > = {
   plan: {
-    label: "Planejamento",
-    request: "Monte um plano para meu TCC, tenho 10 horas livres esta semana",
+    label: "Plano de projeto",
+    request: "Quero criar um app de receitas para celular em React Native… Prazo de 3 semanas.",
     statuses: ["ok", "ok", "ok"],
-    responseTitle: "Resposta da ferramenta (por bloco)",
+    responseTitle: "Resposta da ferramenta (por evento)",
     responseNote:
-      "O Supervisor calcula os blocos e chama a ferramenta de criação uma vez para cada um. Toda ferramenta devolve o mesmo formato.",
+      "Depois que você clica em Agendar na prévia, o Supervisor chama a ferramenta de criação uma vez para cada parte de etapa. Toda ferramenta devolve o mesmo formato.",
     response: `{
   "status": "sucesso",
   "acao": "evento_criado",
   "dados": {
     "evento": {
-      "titulo": "TCC: Escopo e roteiro",
-      "inicio": "2026-11-16T19:00:00-03:00",
-      "fim": "2026-11-16T21:00:00-03:00"
+      "titulo": "[Destrava] Cadastro e login - Parte 1/2 (Pomodoro)",
+      "inicio": "2026-12-03T19:00:00-03:00",
+      "fim": "2026-12-03T21:30:00-03:00"
     }
   },
   "erro": null
@@ -443,22 +454,31 @@ const SCENARIOS: Record<
   },
   direct: {
     label: "Comando direto",
-    request: "Crie um evento para 15h com o nome Reunião",
-    statuses: ["pendente", "pendente", "pendente"],
-    responseTitle: "Resposta do assistente",
+    request: "Marque estudar cálculo amanhã das 14h às 16h",
+    statuses: ["ok", "ok", "ok"],
+    responseTitle: "Resposta da ferramenta",
     responseNote:
-      "Comandos operacionais simples não chegam às ferramentas. O assistente explica a proposta do Destrava e aponta para o painel manual.",
-    response:
-      "O Destrava foi feito para te ajudar a combater a procrastinação e organizar planos complexos! Para compromissos simples, use o painel manual. Me diga qual meta ou projeto você quer destravar hoje!",
-    isProse: true,
+      "O Supervisor entende o pedido, mostra o evento e só chama a ferramenta de criação depois que você clica em Agendar.",
+    response: `{
+  "status": "sucesso",
+  "acao": "evento_criado",
+  "dados": {
+    "evento": {
+      "titulo": "Estudar cálculo",
+      "inicio": "2026-12-03T14:00:00-03:00",
+      "fim": "2026-12-03T16:00:00-03:00"
+    }
+  },
+  "erro": null
+}`,
   },
   invalid: {
-    label: "Bloco inválido",
-    request: "Um bloco do plano cairia em um horário que já passou",
+    label: "Evento inválido",
+    request: "Um evento que começaria em um horário que já passou",
     statuses: ["erro", "pendente", "pendente"],
     responseTitle: "Resposta da ferramenta",
     responseNote:
-      "Erros nunca viram exceção: voltam como JSON, a agenda permanece intacta e o Supervisor escolhe outro horário.",
+      "A validação vem antes do Google: o erro volta como JSON, nada é gravado e a agenda permanece intacta.",
     response: `{
   "status": "erro",
   "acao": "evento_nao_criado",
@@ -576,7 +596,7 @@ export function Showcase() {
         id="capacidades"
         eyebrow="Capacidades"
         title="Feito para quem vive adiando o que importa"
-        lead="Agendar uma reunião é fácil. Difícil é começar o TCC. O Destrava cuida da parte difícil; toque em um cartão para ver como."
+        lead="Agendar uma reunião é fácil. Difícil é começar o TCC. O Destrava faz as duas coisas, mas foi feito para a parte difícil; toque em um cartão para ver como."
       >
         <ul className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {CAPABILITIES.map((capability, index) => (
@@ -597,8 +617,8 @@ export function Showcase() {
       <Section
         id="automacao"
         eyebrow="Automação da agenda"
-        title="A IA só toca na sua agenda quando existe um plano"
-        lead="Compare um pedido de planejamento, um comando direto e um bloco inválido."
+        title="Nada muda na sua agenda sem a sua confirmação"
+        lead="Compare um plano de projeto, um comando direto e um evento inválido: as três passam pelas mesmas etapas."
       >
         <Automation />
       </Section>

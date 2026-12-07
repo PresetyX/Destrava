@@ -10,7 +10,13 @@ import { useChatStore } from "@/store/chat-store";
 import { ModelSelector } from "./model-selector";
 import { UserMenu } from "./user-menu";
 
-export function ChatHeader({ user }: { user: User }) {
+export function ChatHeader({
+  user,
+  onShowTutorial,
+}: {
+  user: User;
+  onShowTutorial: () => void;
+}) {
   const hasMessages = useChatStore((state) => state.messages.length > 0);
 
   const eventCount = useCalendarStore(
@@ -34,6 +40,7 @@ export function ChatHeader({ user }: { user: User }) {
         <button
           type="button"
           onClick={isAgendaOpen ? closePanel : openAgenda}
+          data-tutorial="agenda"
           aria-haspopup="dialog"
           aria-expanded={isAgendaOpen}
           aria-label={`Agenda, ${eventCount} ${eventCount === 1 ? "agendamento" : "agendamentos"}`}
@@ -66,7 +73,7 @@ export function ChatHeader({ user }: { user: User }) {
           <SquarePen className="size-4" aria-hidden="true" />
           <span className="hidden md:inline">Nova conversa</span>
         </button>
-        <UserMenu user={user} />
+        <UserMenu user={user} onShowTutorial={onShowTutorial} />
       </div>
     </header>
   );

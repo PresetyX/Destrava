@@ -3,16 +3,26 @@
 import { ArrowUp, Square } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { getModel } from "@/lib/models";
-import { selectAwaitingAnswer, useChatStore } from "@/store/chat-store";
+import { selectBlockedBy, useChatStore } from "@/store/chat-store";
 
 const MAX_HEIGHT_PX = 200;
+
+/** What the input says while something above waits for an answer (typing is blocked). */
+const PLACEHOLDERS = {
+  deadline: "Escolha o prazo no calendário acima ou clique em Cancelar",
+  fixed: "Responda no cartão de horários fixos acima",
+  card: "Confira o cartão acima e clique em Confirmar ou Cancelar",
+  confirmation: "Responda com os botões acima",
+  none: "Peça algo ao Destrava…",
+} as const;
 
 export function Composer() {
   const sendMessage = useChatStore((state) => state.sendMessage);
   const stopGenerating = useChatStore((state) => state.stopGenerating);
   const isGenerating = useChatStore((state) => state.isGenerating);
   const model = useChatStore((state) => getModel(state.selectedModelId));
-  const awaitingAnswer = useChatStore(selectAwaitingAnswer);
+  const blockedBy = useChatStore(selectBlockedBy);
+  const awaitingAnswer = blockedBy !== null;
 
   const [value, setValue] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -48,6 +58,7 @@ export function Composer() {
     <div className="shrink-0 px-3 pt-2 pb-3 sm:px-6 sm:pb-4">
       <form
         onSubmit={onSubmit}
+        data-tutorial="project"
         className="glass mx-auto flex max-w-3xl items-end gap-2 rounded-3xl p-2 pl-4 transition focus-within:border-violet-400/60 focus-within:shadow-[0_0_40px_-10px_rgb(189_147_249/0.8)]"
       >
         <label htmlFor="chat-input" className="sr-only">
@@ -61,7 +72,7 @@ export function Composer() {
           onChange={(event) => setValue(event.target.value)}
           onKeyDown={onKeyDown}
           disabled={awaitingAnswer}
-          placeholder={awaitingAnswer ? "Responda com os botões Sim ou Não" : "Peça algo ao Destrava…"}
+          placeholder={PLACEHOLDERS[blockedBy ?? "none"]}
           aria-describedby="chat-input-hint"
           className="min-h-10 flex-1 resize-none bg-transparent py-2 text-[0.9375rem] leading-relaxed text-white outline-none placeholder:text-slate-500 disabled:cursor-not-allowed"
         />

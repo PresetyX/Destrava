@@ -13,3 +13,4 @@ def perfil_isolado(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "HORARIO_ACORDAR", perfil._PADRAO_ACORDAR)
     monkeypatch.setattr(pomodoro, "MINUTOS_POR_STORY_POINT", perfil._PADRAO_MINUTOS_SP)
     monkeypatch.setattr(config, "DURACAO_MINIMA_LIVRE", config.DURACAO_MINIMA_LIVRE)
+    monkeypatch.setattr(config, "HORARIOS_FIXOS", [])

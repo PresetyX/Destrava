@@ -7,8 +7,9 @@
  *   POST /prazos/interpretar  -> reads a deadline from a short answer ("até sexta").
  *   POST /projetos/agendar    -> deadline class + calendar preview (nothing created yet).
  *   POST /projetos/agendar/confirmar -> creates the previewed events.
+ *   POST /projetos/etapas/replanejar -> a new version of one step, from the user's comment.
  */
-import type { ModelId, ProjectPlan, ProjectTask } from "@/lib/types";
+import { type DeadlineClass, type ModelId, type ProjectPlan, type ProjectTask, taskDependencies } from "@/lib/types";
 import type { EventDto } from "./contracts";
 import { ApiError, request } from "./http";
 
@@ -18,7 +19,10 @@ export interface ProjectTaskDto {
   objetivo: string;
   entregaveis: string;
   demonstracao: string;
-  dependencia: number;
+  /** Steps that must be done first ([] = none). The scheduler places the steps in free order. */
+  dependencias?: number[];
+  /** Older backends: a single step (0 = none). */
+  dependencia?: number;
   story_points: number;
   /** story_points x the user's minutes per story point (calibration, POST /calibracao). */
   tempo_estimado_minutos?: number;
@@ -39,13 +43,19 @@ export interface ProjectPlanDto {
 export const NOT_UNDERSTOOD = "NotUnderstood";
 
 export function toProjectTask(dto: ProjectTaskDto): ProjectTask {
+  const dependsOn = Array.isArray(dto.dependencias)
+    ? [...dto.dependencias].sort((a, b) => a - b)
+    : dto.dependencia
+      ? [dto.dependencia]
+      : [];
   return {
     step: dto.etapa,
     title: dto.titulo,
     goal: dto.objetivo,
     deliverables: dto.entregaveis,
     demo: dto.demonstracao,
-    dependsOn: dto.dependencia,
+    dependsOn,
+    suggestedDependsOn: dependsOn,
     storyPoints: dto.story_points,
     estimatedMinutes: dto.tempo_estimado_minutos,
   };
@@ -58,7 +68,7 @@ export function toTaskDto(task: ProjectTask): ProjectTaskDto {
     objetivo: task.goal,
     entregaveis: task.deliverables,
     demonstracao: task.demo,
-    dependencia: task.dependsOn,
+    dependencias: taskDependencies(task),
     story_points: task.storyPoints,
     ...(task.estimatedMinutes ? { tempo_estimado_minutos: task.estimatedMinutes } : {}),
   };
@@ -104,6 +114,36 @@ export const projectService = {
     };
   },
 
+  /**
+   * Asks the planner for a new version of one step, saying what was not good about it.
+   * The backend keeps the step number and its dependencies and estimates the story points again;
+   * the caller swaps the step in the plan.
+   */
+  async replanStep(
+    plan: ProjectPlan,
+    step: number,
+    feedback: string,
+    modelId: ModelId,
+    signal?: AbortSignal,
+  ): Promise<ProjectTask> {
+    const dto = await request<{ tarefa: ProjectTaskDto }>("/projetos/etapas/replanejar", {
+      method: "POST",
+      body: JSON.stringify({
+        texto: plan.description,
+        prazo: plan.deadline,
+        tarefas: plan.tasks.map(toTaskDto),
+        etapa: step,
+        feedback,
+        modelo: modelId,
+      }),
+      signal,
+    });
+    if (!dto?.tarefa || dto.tarefa.etapa !== step) {
+      throw new ApiError("O planejador não devolveu a nova versão da etapa. Tente de novo.", "EmptyStep");
+    }
+    return toProjectTask(dto.tarefa);
+  },
+
   /** Deadline (YYYY-MM-DD) in a short answer, or null. Rejects with the backend message if it already passed. */
   async interpretDeadline(text: string, signal?: AbortSignal): Promise<string | null> {
     const dto = await request<{ prazo: string | null }>("/prazos/interpretar", {
@@ -115,7 +155,7 @@ export const projectService = {
   },
 };
 
-export type DeadlineClass = "tranquilo" | "corrido" | "impossivel";
+export type { DeadlineClass } from "@/lib/types";
 
 export interface ScheduleSlotDto {
   titulo: string;
@@ -125,17 +165,44 @@ export interface ScheduleSlotDto {
   story_points?: number;
 }
 
+/** One busy all-day date (POST /projetos/agendar, status "autorizacao_dia_inteiro"). */
+export interface BusyDayDto {
+  data: string;
+  dia_semana: string;
+  eventos: string[];
+}
+
 export interface SchedulePreviewDto {
-  status: "confirmacao" | "erro" | "esclarecimento";
+  status: "confirmacao" | "erro" | "esclarecimento" | "autorizacao_dia_inteiro";
   mensagem: string;
   classificacao?: DeadlineClass;
-  dados?: { classificacao?: DeadlineClass; eventos?: ScheduleSlotDto[] };
+  /** The released days changed the deadline class: the user must review the preview. */
+  prazo_alterado?: boolean;
+  classificacao_original?: DeadlineClass;
+  dados?: {
+    classificacao?: DeadlineClass;
+    eventos?: ScheduleSlotDto[];
+    classificacao_original?: DeadlineClass;
+    classificacao_alternativa?: DeadlineClass;
+    dias?: BusyDayDto[];
+    dias_ocupados?: ScheduleSlotDto[];
+    /** Dates (YYYY-MM-DD) the user released for the steps. */
+    dias_liberados?: string[];
+  };
 }
 
 export interface ScheduleResultDto {
   status: "sucesso" | "parcial" | "erro" | "cancelado";
   mensagem: string;
   dados?: { eventos_criados?: EventDto[] };
+}
+
+/** Deadline class releasing only some busy days (POST /projetos/agendar/simular-dia-inteiro). */
+export interface AllDaySimulationDto {
+  status: "sucesso" | "erro";
+  mensagem?: string;
+  classificacao?: DeadlineClass;
+  prazo_alterado?: boolean;
 }
 
 export const scheduleService = {
@@ -146,6 +213,22 @@ export const scheduleService = {
         prazo: plan.deadline,
         tarefas: plan.tasks.map(toTaskDto),
       }),
+      signal,
+    });
+  },
+  /** Releases the chosen busy all-day dates (YYYY-MM-DD) for the steps; [] keeps them all free. */
+  authorizeAllDay(days: string[], signal?: AbortSignal): Promise<SchedulePreviewDto> {
+    return request<SchedulePreviewDto>("/projetos/agendar/autorizar-dia-inteiro", {
+      method: "POST",
+      body: JSON.stringify({ confirmado: days.length > 0, dias: days }),
+      signal,
+    });
+  },
+  /** Deadline class with only `days` released; the busy-day question stays open. */
+  simulateAllDay(days: string[], signal?: AbortSignal): Promise<AllDaySimulationDto> {
+    return request<AllDaySimulationDto>("/projetos/agendar/simular-dia-inteiro", {
+      method: "POST",
+      body: JSON.stringify({ dias: days }),
       signal,
     });
   },

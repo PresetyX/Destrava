@@ -74,12 +74,26 @@ export interface ProjectTask {
   goal: string;
   deliverables: string;
   demo: string;
-  /** Step this one depends on; 0 when it can start right away. */
-  dependsOn: number;
+  /**
+   * Steps that must be done before this one starts ([] = can start right away, in any order).
+   * Starts as the planner's guess; the user edits it on the plan card before scheduling.
+   * Plans saved before this was a list hold a single number (0 = none): read it with
+   * taskDependencies().
+   */
+  dependsOn: number[];
+  /** The planner's (LLM) guess, kept so the card can go back to it. */
+  suggestedDependsOn?: number[];
   /** Effort estimated by the backend neural network. */
   storyPoints: number;
   /** Work time: story points x the user's calibrated minutes per story point (60 by default). */
   estimatedMinutes?: number;
+}
+
+/** Dependencies of a task as a sorted list, also for plans saved with a single number. */
+export function taskDependencies(task: ProjectTask): number[] {
+  const value = task.dependsOn as number[] | number | undefined;
+  if (Array.isArray(value)) return [...value].sort((a, b) => a - b);
+  return typeof value === "number" && value > 0 ? [value] : [];
 }
 
 export interface ProjectPlan {
@@ -88,6 +102,25 @@ export interface ProjectPlan {
   /** Deadline as YYYY-MM-DD. */
   deadline: string;
   tasks: ProjectTask[];
+}
+
+export type DeadlineClass = "tranquilo" | "corrido" | "impossivel";
+
+/** A day marked as busy all day on Google Calendar (trip, holiday...). */
+export interface BusyDay {
+  /** YYYY-MM-DD. */
+  date: string;
+  /** Titles of the all-day events on that day. */
+  events: string[];
+}
+
+/** The planner found all-day busy days before the deadline: the user picks which ones can take steps. */
+export interface AllDayRequest {
+  days: BusyDay[];
+  /** Deadline class keeping every busy day free of steps. */
+  respecting: DeadlineClass;
+  /** Deadline class using every busy day. */
+  releasingAll: DeadlineClass;
 }
 
 export type MessageRole = "user" | "assistant";
@@ -110,10 +143,121 @@ export interface ChatMessage {
   statusText?: string;
   /** The request was settled in this turn: the next message starts a new conversation. */
   endsConversation?: boolean;
+  /** Labels of the yes/no buttons ("Confirmar plano" / "Cancelar plano"); default Sim / Não. */
+  confirmationLabels?: ConfirmationLabels;
   /** A yes/no question asked in this turn: "pending" shows the Sim and Não buttons. */
   confirmation?: "pending" | "answered";
+  /** Busy all-day days to release for the plan; answered with the day picker, not Sim/Não. */
+  allDayRequest?: AllDayRequest;
+  /** Days the user released on the day picker ([] = none). */
+  allDayChoice?: string[];
   /** Suggested answers shown as buttons under the latest message; a click sends the text. */
   quickReplies?: string[];
   /** The question can be left without changing anything: shows the "Parar" button. */
   canStop?: boolean;
+  /**
+   * Editable confirmation card (view, create, edit, delete): replaces the Sim and Não buttons.
+   * `answer` records the click once `confirmation` is "answered".
+   */
+  confirmationForm?: ConfirmationForm & { answer?: { confirmed: boolean; values?: ConfirmationValues } };
+  /** Fixed-times card; "pending" blocks the chat until it is saved or skipped. */
+  fixedBlocks?: FixedBlocksRequest & { status: "pending" | "saved" | "skipped"; saved?: FixedBlock[] };
+  /** Deadline form shown before planning a project (date field with a calendar). */
+  deadlineRequest?: DeadlineRequest & {
+    /** "pending" blocks the chat until the date is sent or the planning is cancelled. */
+    status: "pending" | "confirmed" | "cancelled";
+    /** YYYY-MM-DD sent to the planner. */
+    confirmed?: string;
+  };
+}
+
+/**
+ * Editable confirmation card the Supervisor shows before acting (POST /chat/stream "pedir_formulario").
+ * Times are ISO strings in the project time zone ("2026-12-03T14:00:00-03:00"); the card edits
+ * their wall-clock date and time. "aviso": why the values sent before did not work.
+ */
+/** An event of the calendar that already takes part of the chosen time. */
+export interface OverlappingEvent {
+  titulo: string;
+  inicio: string;
+  fim: string;
+  /** A fixed time of the profile (class, work...), which is not on Google Calendar. */
+  fixo?: boolean;
+}
+
+/**
+ * Fixed busy time besides sleep (class, work, gym), kept in the profile and not on Google Calendar.
+ * `dias`: 0 = Monday ... 6 = Sunday. An end before the start crosses midnight (22:00 to 06:00).
+ */
+export interface FixedBlock {
+  nome?: string;
+  dias: number[];
+  inicio: string;
+  fim: string;
+}
+
+/** Fixed-times card in the chat: the first-run question ("setup") or the menu option ("edit"). */
+export interface FixedBlocksRequest {
+  mode: "setup" | "edit";
+  blocks: FixedBlock[];
+}
+
+export type ConfirmationForm =
+  | { acao: "visualizar"; tipo: "livres" | "eventos" | "conflitos"; inicio: string; fim: string; aviso?: string | null }
+  | {
+      acao: "criar";
+      titulo: string;
+      inicio: string;
+      fim: string;
+      aviso?: string | null;
+      /** Events overlapping the time: a warning, the user may still schedule. */
+      sobreposicoes?: OverlappingEvent[];
+      /** Human-readable recurrence summary, when creating a recurring event. */
+      resumo_recurrence?: string | null;
+    }
+  | {
+      acao: "editar";
+      evento: { titulo: string; inicio: string; fim: string };
+      /** Only when the edit changes the time: then the card has date and time fields. */
+      inicio?: string;
+      fim?: string;
+      sobreposicoes?: OverlappingEvent[];
+      /** Other changes (title, description, place), shown as text. */
+      alteracoes?: { titulo?: string; descricao?: string; local?: string };
+      aviso?: string | null;
+    }
+  | { acao: "excluir"; evento: { titulo: string; inicio: string; fim: string }; aviso?: string | null }
+  /**
+   * Before editing or deleting: which event to look for ("Vou procurar o evento X no dia Y às H").
+   * `data`: YYYY-MM-DD; `hora`: HH:MM or null (the whole day).
+   */
+  | {
+      acao: "buscar";
+      operacao: "editar" | "excluir";
+      titulo: string;
+      data: string;
+      hora?: string | null;
+      aviso?: string | null;
+    };
+
+/** Text of the yes and no buttons of a question. */
+export interface ConfirmationLabels {
+  yes: string;
+  no: string;
+}
+
+/**
+ * Values chosen on the card, without time zone: a period ("2026-12-03T14:00" to "...T15:00") or,
+ * on the search card, a day and an optional time ("" = the whole day).
+ */
+export type ConfirmationValues = { inicio: string; fim: string } | { data: string; hora: string };
+
+/** Deadline form for a project: the planner only runs with the date confirmed here. */
+export interface DeadlineRequest {
+  /** Only the form still waiting (this id) can send its date. */
+  id: string;
+  /** YYYY-MM-DD read from the description; pre-fills the field. */
+  detected: string | null;
+  /** Why the field is empty although a date was written (it already passed, it does not exist). */
+  notice?: string | null;
 }

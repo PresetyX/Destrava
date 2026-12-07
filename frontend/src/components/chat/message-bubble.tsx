@@ -7,12 +7,16 @@ import { LogoMark } from "@/components/ui/logo";
 import { memo } from "react";
 import { formatTime } from "@/lib/format";
 import { getModel } from "@/lib/models";
-import type { ChatMessage } from "@/lib/types";
+import type { ChatMessage, ConfirmationLabels } from "@/lib/types";
 import { useChatStore } from "@/store/chat-store";
 import { useUiStore } from "@/store/ui-store";
+import { AllDayCard } from "./all-day-card";
 import { CalendarEventCard } from "./calendar-event-card";
 import { CalendarPlanCard } from "./calendar-plan-card";
 import { Markdown } from "./markdown";
+import { ConfirmationCard } from "./confirmation-card";
+import { DeadlineForm } from "./deadline-form";
+import { FixedBlocksCard } from "./fixed-blocks-card";
 import { ProjectPlanCard } from "./project-plan-card";
 
 export const MessageBubble = memo(function MessageBubble({ message }: { message: ChatMessage }) {
@@ -48,6 +52,18 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
   const isError = message.status === "error";
   const actions = message.calendarActions ?? [];
   const openAgenda = useUiStore((state) => state.openAgenda);
+  const isGenerating = useChatStore((state) => state.isGenerating);
+  const setTaskDependencies = useChatStore((state) => state.setTaskDependencies);
+  const replanTask = useChatStore((state) => state.replanTask);
+  const restoreTask = useChatStore((state) => state.restoreTask);
+  const confirmDeadline = useChatStore((state) => state.confirmDeadline);
+  const cancelDeadline = useChatStore((state) => state.cancelDeadline);
+  const answerFixedBlocks = useChatStore((state) => state.answerFixedBlocks);
+  const answerConfirmation = useChatStore((state) => state.answerConfirmation);
+  // Only the latest message's form can be sent: once the user moves on, it is a record.
+  const isLatest = useChatStore((state) => state.messages.at(-1)?.id === message.id);
+  const planEditable = message.confirmation === "pending" && message.status === "done" && !isGenerating;
+  const answerAllDay = useChatStore((state) => state.answerAllDay);
 
   return (
     <motion.li
@@ -107,14 +123,61 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
           </div>
         )}
 
+        {message.fixedBlocks && message.status === "done" && (
+          <FixedBlocksCard
+            initial={message.fixedBlocks.blocks}
+            mode={message.fixedBlocks.mode}
+            active={isLatest && !isGenerating}
+            answered={message.fixedBlocks.status === "pending" ? undefined : (message.fixedBlocks.saved ?? null)}
+            onSave={(blocks) => void answerFixedBlocks(message.id, blocks)}
+            onSkip={() => void answerFixedBlocks(message.id, null)}
+          />
+        )}
+
+        {message.deadlineRequest && message.status === "done" && (
+          <DeadlineForm
+            form={message.deadlineRequest}
+            active={isLatest && !isGenerating}
+            onConfirm={(deadline) => void confirmDeadline(message.id, deadline)}
+            onCancel={() => void cancelDeadline(message.id)}
+          />
+        )}
+
         {message.projectPlan && (
           <div className="mt-4">
-            <ProjectPlanCard plan={message.projectPlan} />
+            <ProjectPlanCard
+              plan={message.projectPlan}
+              // Editable only while the plan waits for Sim or Não (afterwards it is a record).
+              onDependenciesChange={
+                planEditable ? (step, dependsOn) => setTaskDependencies(message.id, step, dependsOn) : undefined
+              }
+              onReplan={planEditable ? (step, feedback, signal) => replanTask(message.id, step, feedback, signal) : undefined}
+              onRestore={planEditable ? (task) => restoreTask(message.id, task) : undefined}
+            />
           </div>
         )}
 
-        {message.confirmation === "pending" && message.status === "done" && (
-          <ConfirmationButtons messageId={message.id} />
+        {message.confirmationForm && message.status === "done" && (
+          <ConfirmationCard
+            card={message.confirmationForm}
+            active={isLatest && !isGenerating && message.confirmation === "pending"}
+            onAnswer={(confirmed, values) => void answerConfirmation(message.id, confirmed, values)}
+          />
+        )}
+
+        {message.allDayRequest && message.status === "done" && (
+          <div className="mt-4">
+            <AllDayCard
+              request={message.allDayRequest}
+              choice={message.confirmation === "pending" ? undefined : (message.allDayChoice ?? [])}
+              disabled={isGenerating}
+              onAnswer={(days) => void answerAllDay(message.id, days)}
+            />
+          </div>
+        )}
+
+        {message.confirmation === "pending" && !message.confirmationForm && message.status === "done" && !message.allDayRequest && (
+          <ConfirmationButtons messageId={message.id} labels={message.confirmationLabels} />
         )}
 
         {(Boolean(message.quickReplies?.length) || message.canStop === true) && message.status === "done" && (
@@ -153,28 +216,37 @@ function AssistantMessage({ message }: { message: ChatMessage }) {
 }
 
 /** The only way to answer a yes/no question: nothing typed is interpreted. */
-function ConfirmationButtons({ messageId }: { messageId: string }) {
+function ConfirmationButtons({
+  messageId,
+  labels = { yes: "Sim", no: "Não" },
+}: {
+  messageId: string;
+  labels?: ConfirmationLabels;
+}) {
   const answer = useChatStore((state) => state.answerConfirmation);
   const isGenerating = useChatStore((state) => state.isGenerating);
+  // A step being replanned: "Confirmar plano" would send the old version.
+  const isReplanning = useChatStore((state) => state.isReplanning);
+  const busy = isGenerating || isReplanning;
 
   return (
     <div role="group" aria-label="Responder à pergunta" className="mt-4 flex flex-wrap gap-3">
       <Button
         className="min-w-28"
-        disabled={isGenerating}
+        disabled={busy}
         icon={<Check className="size-4" aria-hidden="true" />}
         onClick={() => void answer(messageId, true)}
       >
-        Sim
+        {labels.yes}
       </Button>
       <Button
         variant="secondary"
         className="min-w-28"
-        disabled={isGenerating}
+        disabled={busy}
         icon={<X className="size-4" aria-hidden="true" />}
         onClick={() => void answer(messageId, false)}
       >
-        Não
+        {labels.no}
       </Button>
     </div>
   );

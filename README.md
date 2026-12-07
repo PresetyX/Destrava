@@ -45,7 +45,7 @@ O sistema tem três partes:
 | Criar | Pronto: recebe título, início e fim em JSON e cria o evento |
 | Editar | Pronto: recebe o ID do evento e os campos que mudam, em JSON (sem LLM) |
 | Excluir | Pronto: recebe o ID do evento em JSON e exclui (a confirmação vem antes, no chat ou no painel) |
-| Supervisor | Pronto: consulta horários livres, eventos e conflitos; cria, edita e exclui eventos pelo chat com confirmação por botões; classifica prazos e agenda planos de projeto com encaixe Pomodoro ([`docs/supervisor.md`](docs/supervisor.md)) |
+| Supervisor | Pronto: consulta horários livres, eventos e conflitos; cria, edita e exclui eventos pelo chat com confirmação por botões; classifica prazos e agenda planos de projeto com encaixe Pomodoro em ordem livre (o usuário marca no card de quais etapas cada uma depende) ([`docs/supervisor.md`](docs/supervisor.md)) |
 | Planejador | Pronto: transforma a descrição de um projeto em etapas com story points, usando o RAG ([`docs/planejador.md`](docs/planejador.md)) |
 | RAG (Supervisor e Planejador) | Pronto, com LangChain (chunking, embeddings, Chroma, BM25, prompt e geração). A base do Planejador tem 15 documentos; a do Supervisor ainda está vazia ([`docs/rag.md`](docs/rag.md)) |
 | Story points | Pronto: BGE-M3 + MLP treinada (`modelos/rede_neural.pt`), rodando local ou no servidor de IA |
@@ -354,14 +354,15 @@ Na landing page, o usuário aceita os termos (modal de consentimento) e entra co
 Na primeira vez que uma conta abre o chat, a IA faz três rodadas de perguntas antes de qualquer pedido (`frontend/src/services/onboarding.ts`):
 
 1. **Sono:** que horas a pessoa dorme e acorda (texto livre: "11 da noite", "meia-noite", "7h30"). Fica salvo na conta (`PUT /perfil/sono`) e substitui `HORARIO_DORMIR`/`HORARIO_ACORDAR` do `config.py`: nada é agendado nesse período, inclusive para quem dorme depois da meia-noite.
+1b. **Horários fixos:** depois do sono, o chat pergunta "Tem algum horário fixo em que você não pode, fora o sono?" e mostra um cartão para adicionar bloqueios (nome opcional, dias da semana e faixa de horário, que pode virar a noite, como 22:00–06:00). Ficam salvos na conta (`PUT /perfil/horarios-fixos`, campo `horarios_fixos`; "Não tenho" salva uma lista vazia), **não no Google Agenda**, e podem ser editados depois em **Horários fixos** no menu da conta. Quando um evento agendado ou editado pelo chat cai num deles, o cartão de confirmação avisa como sobreposição (com "horário fixo seu, que não está no Google Agenda") e a pessoa decide se agenda mesmo assim. No planejamento de um projeto, os horários fixos contam como ocupados: as etapas nunca são encaixadas neles e não há pedido de permissão (se o perfil mudar depois da prévia e uma etapa cair num deles, nada é criado).
 2. **Hora livre:** o tempo mínimo de uma brecha na agenda para ela contar como horário livre (botões 15 min, 30 min, 45 min, 1 hora, ou qualquer valor de 10 a 240 min em texto livre). Fica salvo na conta (`PUT /perfil/hora-livre`, campo `min_free_slot_minutes`) e substitui `DURACAO_MINIMA_LIVRE` do `config.py`: brechas menores não aparecem como livres nem recebem tarefas do planejador. Contas que nunca responderam (ou que responderam "pular") ficam com 30 min.
-3. **Calibração dos story points:** as 10 tarefas de `GET /calibracao` (story points conhecidos, de 1 a 13). Para cada uma a pessoa diz quanto tempo levaria ("2h", "90 min", "1 dia") ou responde "pular". O backend descarta respostas mais de 3x fora da mediana e usa a média ponderada pelos pontos; o resultado vira o tempo de cada story point da conta (sem calibração, 60 min). Mínimo de 3 respostas.
+3. **Calibração dos story points:** as 10 tarefas de `GET /calibracao` (story points conhecidos, de 1 a 13). Para cada uma a pessoa diz quanto tempo levaria ("2h", "90 min", "1 dia") ou usa os botões **Não sei** ou **Pular** (fazem o mesmo). Eles valem o padrão do dataset (story points da tarefa x 60 min), e não há mínimo de respostas: só pulando, a calibração termina com 60 min por story point. Na calibração e na hora livre, o chat não adivinha a unidade: um número solto ("10") faz perguntar se são minutos, horas (ou dias, na calibração), e um tempo no formato de relógio ("2:20") faz perguntar se são 2 horas e 20 minutos ou 2 minutos e 20 segundos. O backend descarta respostas mais de 3x fora da mediana e usa a média ponderada pelos pontos; o resultado vira o tempo de cada story point da conta.
 
 Depois, "configurar sono", "configurar hora livre" e "calibrar" no chat refazem cada rodada; as mesmas opções ficam no menu da conta (canto superior direito), junto com **Restaurar padrões** (`POST /perfil/restaurar`: sono 22h-6h, hora livre 30 min e 60 min por story point, sem refazer as perguntas iniciais). O perfil fica em `data/perfis.json` (por e-mail); a migração para banco de dados está pendente (TODO em `backend/perfil.py`).
 
 ### Chat com o Supervisor
 
-O chat (`POST /chat/stream`, resposta em NDJSON) consulta horários livres, eventos marcados e conflitos, e cria, edita ou exclui eventos. Toda escrita na agenda pede confirmação pelos botões **Sim/Não** (`POST /chat/confirmar`). O seletor do chat oferece três modelos: Gemma 4 E2B (leve, padrão), Gemma 4 12B e Gemma 4 26B A4B.
+O chat (`POST /chat/stream`, resposta em NDJSON) consulta horários livres, eventos marcados e conflitos, e cria, edita ou exclui eventos. Antes de consultar, criar, editar ou excluir, o chat mostra um cartão de confirmação com o que entendeu ("Detectamos 03/12/2026, 14:00–16:00, confira"): o período da consulta e o dia e o horário do evento ficam em campos editáveis, e o chat fica bloqueado até a resposta (`POST /chat/confirmar`, com os valores corrigidos). Na consulta, o texto diz o que vai ser verificado e que ainda não foi ("Vou verificar na sua agenda quais horários estão livres no dia 04/12/2026, entre 00:00 e 23:59. Ainda não consultei..."), para o período da busca não ser lido como resultado. Para editar ou excluir, antes de procurar o evento o chat mostra o cartão de busca ("Para editar, primeiro preciso encontrar o evento Natação na sua agenda. Vou procurar no dia 03/12/2026, com início às 10:45. Ainda não procurei..."), com dia e hora de início editáveis (sem hora, procura no dia todo); só depois de encontrar o evento vem o cartão da edição ou da exclusão. A edição só mostra o calendário quando muda o horário (mudar só título, descrição ou local mostra apenas as mudanças) e a exclusão mostra só o evento. Os botões são **Agendar** / **Cancelar** na criação e **Confirmar** / **Cancelar** nas outras. Se o horário cair em outro evento, o cartão avisa a sobreposição e a pessoa decide se agenda (ou salva) mesmo assim; horário no passado ou no sono faz o cartão voltar com o motivo. Quando um pedido falha (evento não encontrado, dados incompletos, prazo impossível, erro de conexão), a resposta termina com **"Para tentar de novo, envie um novo pedido completo, em uma única mensagem"**, o que incluir e um exemplo, e a conversa se encerra: o Supervisor não guarda o pedido anterior. No projeto, o plano é respondido com **Confirmar plano** / **Cancelar plano** e a prévia na agenda com **Agendar** / **Cancelar**. O seletor do chat oferece três modelos: Gemma 4 E2B (leve, padrão), Gemma 4 12B e Gemma 4 26B A4B.
 
 ### Planejar um projeto
 
@@ -369,7 +370,8 @@ Escreva o projeto e, se quiser, o prazo na mesma mensagem: *"Quero criar um app 
 
 1. O **Planejador** divide o projeto em etapas (com o RAG) e o modelo de story points estima cada uma.
 2. O **Supervisor** classifica o prazo (tranquilo, corrido ou impossível), encaixa as etapas nos horários livres em blocos Pomodoro, respeitando o sono e uma reserva mínima de 2 h livres por dia, e mostra a prévia (`POST /projetos/agendar`).
-3. Só depois do "sim" os eventos são criados (`POST /projetos/agendar/confirmar`).
+3. Se houver dias marcados como **ocupado o dia inteiro** (viagem, feriado) antes do prazo, o Supervisor não coloca etapas neles e pergunta quais dias podem ser usados, mostrando o prazo nos dois casos. Se a escolha mudar a classificação do prazo, a prévia avisa e pede para revisar (`POST /projetos/agendar/autorizar-dia-inteiro`). Criar ou editar um evento pelo chat num desses dias também pede permissão ("Agendar mesmo assim").
+4. Só depois do "sim" os eventos são criados (`POST /projetos/agendar/confirmar`).
 
 ### Concluir uma etapa
 
@@ -408,13 +410,13 @@ Todas as rotas estão em [`docs/api.md`](docs/api.md). Resumo:
 | `GET /calendar/events`, `GET /calendar/events/{id}` | Eventos do Google Agenda (padrão: ontem até +60 dias) |
 | `POST /calendar/events`, `PUT /calendar/events/{id}`, `DELETE /calendar/events/{id}` | Agentes Criar, Editar e Excluir |
 | `POST /calendar/events/{id}/concluir` | Conclui uma etapa do plano e atualiza a média de minutos por story point |
-| `POST /chat/stream` | Chat com o Supervisor (NDJSON: `status`, `token`, `acao_agenda`, `pedir_confirmacao`, `quick_replies`, `sugerir_painel_manual`, `pedir_projeto`, `fim_conversa`) |
-| `POST /chat/confirmar`, `POST /chat/reiniciar` | Botões Sim/Não; limpa confirmações pendentes |
+| `POST /chat/stream` | Chat com o Supervisor (NDJSON: `status`, `token`, `acao_agenda`, `pedir_confirmacao` com rótulos, `pedir_formulario`, `quick_replies`, `sugerir_painel_manual`, `pedir_projeto`, `fim_conversa`) |
+| `POST /chat/confirmar`, `POST /chat/reiniciar` | Confirmar/Cancelar do cartão (ou Sim/Não); limpa confirmações pendentes |
 | `POST /projetos` | Planejador + story points (`prazo` opcional) |
 | `POST /prazos/interpretar` | Lê um prazo em texto ("até amanhã", "20/12") |
 | `POST /projetos/agendar`, `POST /projetos/agendar/confirmar` | Classifica o prazo, mostra a prévia e cria os eventos |
 | `GET /calibracao`, `POST /calibracao` | Tarefas de calibração e envio dos tempos |
-| `GET /perfil`, `PUT /perfil/sono`, `PUT /perfil/hora-livre`, `POST /perfil/restaurar`, `POST /perfil/interpretar` | Perfil da conta e leitura das respostas do onboarding |
+| `GET /perfil`, `PUT /perfil/sono`, `PUT /perfil/hora-livre`, `PUT /perfil/horarios-fixos`, `POST /perfil/restaurar`, `POST /perfil/interpretar` | Perfil da conta e leitura das respostas do onboarding |
 
 Erros do planejador voltam como `422` (entrada ou prazo inválido), `502` (resposta da IA fora do contrato) ou `503` (Ollama ou serviço de story points indisponível), com a mensagem em `detail`.
 

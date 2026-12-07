@@ -17,6 +17,7 @@ from destrava.core import config
 from destrava.core.models import Bloco, Conflito, HorarioLivre, Visualizacao
 
 
+
 def normalizar_fuso(momento: datetime) -> datetime:
     """Coloca a data no fuso do projeto (config.FUSO).
 
@@ -262,6 +263,46 @@ def encontrar_conflitos(eventos: list[Bloco]) -> list[Conflito]:
 
     return conflitos
 
+def bloco_bloqueia(
+    tipo: str,
+    transparencia: str | None = None
+) -> bool:
+
+    if tipo != "dia_inteiro":
+        return True
+
+    return transparencia != "transparent"
+
+def calcular_livres_com_excecoes(
+    ocupados: list[Bloco],
+    inicio: datetime,
+    fim: datetime,
+    ids_dia_inteiro_ignorados: set[str],
+    duracao_minima: timedelta | None = None
+) -> list[HorarioLivre]:
+
+    blocos_que_bloqueiam = []
+
+    for bloco in ocupados:
+
+        if not bloco_bloqueia(bloco.tipo, bloco.transparencia):
+            continue
+
+        if (
+            bloco.tipo == "dia_inteiro"
+            and bloco.id
+            and bloco.id in ids_dia_inteiro_ignorados
+        ):
+            continue
+
+        blocos_que_bloqueiam.append(bloco)
+
+    return calcular_horarios_livres(
+        blocos_que_bloqueiam,
+        inicio,
+        fim,
+        duracao_minima
+    )
 
 def montar_visualizacao(
     eventos: list[dict],
@@ -331,7 +372,7 @@ def montar_visualizacao(
     eventos_que_bloqueiam = [
         bloco
         for bloco in blocos_eventos
-        if bloco.tipo != "dia_inteiro" or config.DIA_INTEIRO_BLOQUEIA
+        if bloco_bloqueia(bloco.tipo, bloco.transparencia)
     ]
 
     # 6. Horários livres e conflitos (o sono e os dias inteiros não geram conflito).

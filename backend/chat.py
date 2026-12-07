@@ -9,12 +9,26 @@ Contrato (frontend/src/services/inference-service.ts):
         {"tipo": "sugerir_painel_manual"}             a IA não fez o pedido; oferecer o painel
         {"tipo": "pedir_projeto"}                     pedido de plano: a próxima mensagem vai ao Planejador
         {"tipo": "fim_conversa"}                      pedido concluído: a próxima mensagem abre outra conversa
-        {"tipo": "pedir_confirmacao"}                 mostrar os botões Sim e Não
+        {"tipo": "pedir_confirmacao", "rotulos"?: {"sim", "nao"}}
+                                                      mostrar botões de confirmação (com rótulos opcionais)
         {"tipo": "quick_replies", "opcoes": [...]}    mostrar opções de esclarecimento
+        {"tipo": "pedir_formulario", "formulario": {...}}
+                                                      cartão de confirmação editável (no lugar de Sim e Não)
 
-POST /chat/confirmar {"confirmado": bool} é o clique em um desses botões e
-responde no mesmo formato NDJSON. No chat web, texto digitado nunca confirma:
-com uma pendência aberta, o backend só mostra os botões de novo.
+O cartão aparece em visualizar, criar, editar e excluir: mostra o período, o dia
+e o horário entendidos, editáveis (na exclusão, só o evento), com Confirmar e
+Cancelar. "formulario": {"acao", "inicio"?, "fim"?, "tipo"? (visualizar),
+"titulo"? (criar), "evento"? e "alteracoes"? (editar/excluir), "aviso"?,
+"sobreposicoes"? (criar/editar: eventos que já ocupam parte do horário; não
+impedem, a pessoa decide), "resumo_recurrence"? (criar recorrente)}.
+Na edição, "inicio" e "fim" só vêm quando o horário muda.
+
+POST /chat/confirmar {"confirmado": bool, "valores"?: {"inicio", "fim"} ou
+{"data", "hora"}} é o clique em um desses botões (Confirmar/Cancelar ou Sim/Não)
+e responde no mesmo formato NDJSON. "valores" leva o período corrigido no cartão
+("2026-12-03T14:00", no fuso do projeto) ou, na busca, o dia e a hora opcional.
+No chat web, texto digitado nunca confirma: com uma pendência aberta, o backend
+só mostra os botões de novo.
 
 POST /chat/reiniciar zera as confirmações pendentes do Supervisor (nova conversa).
 
@@ -28,13 +42,14 @@ tag do Ollama por config.MODELOS_CHAT; um id desconhecido usa config.MODELO.
 import json
 import re
 import threading
+from datetime import datetime, timedelta
 from collections.abc import Iterator
 from functools import partial
 from typing import Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool, model_validator
 
 from backend.database import salvar_storypoints_eventos
 from destrava.agents.planejador import MENSAGEM_NAO_ENTENDI
@@ -56,8 +71,28 @@ class MensagemChat(BaseModel):
     conteudo: str
 
 
+class ValoresCartao(BaseModel):
+    """Dia e horário escolhidos no cartão de confirmação.
+
+    Consulta, criação e edição mandam "inicio" e "fim"; a busca do evento a
+    editar/excluir manda "data" e "hora" (vazia = o dia todo).
+    """
+
+    inicio: str | None = None
+    fim: str | None = None
+    data: str | None = None
+    hora: str | None = None
+
+    @model_validator(mode="after")
+    def _periodo_ou_dia(self):
+        if (self.inicio is None) != (self.fim is None) or (self.inicio is None and self.data is None):
+            raise ValueError("Envie inicio e fim, ou data (e hora).")
+        return self
+
+
 class ConfirmarChatRequest(BaseModel):
     confirmado: StrictBool
+    valores: ValoresCartao | None = None
 
 
 class ChatRequest(BaseModel):
@@ -67,13 +102,17 @@ class ChatRequest(BaseModel):
 
 
 def _supervisor(request: Request) -> AgenteSupervisor:
-    """Cria o Supervisor na primeira mensagem (e não ao subir o servidor)."""
+    """O Supervisor do chat: o criado ao subir o servidor (main.py) ou, sem ele, um novo."""
     estado = request.app.state
     if getattr(estado, "supervisor", None) is None:
         estado.supervisor = AgenteSupervisor(
             visualizador=getattr(estado, "visualizador", None),
             planejador=getattr(estado, "planejador", None),
         )
+    # No chat, a consulta e a busca do evento a editar/excluir passam pelo cartão
+    # de confirmação. Ligado aqui (e não só ao criar), porque o main.py cria o
+    # Supervisor ao subir o servidor.
+    estado.supervisor.confirmar_visualizacao = True
     return estado.supervisor
 
 
@@ -137,10 +176,14 @@ def respostas_do_supervisor(
 
 
 def _acao_pendente(supervisor: AgenteSupervisor) -> str | None:
-    """Ação que espera um Sim ou Não, se houver."""
+    """Ação que espera confirmação, busca ou consulta, se houver."""
     lote = getattr(supervisor, "lote_pendente", None)
     if isinstance(lote, dict) and lote.get("acao") in ("criar", "editar", "excluir"):
         return lote["acao"]
+    if getattr(supervisor, "busca_pendente", None) is not None:
+        return "buscar"
+    if getattr(supervisor, "consulta_pendente", None) is not None:
+        return "visualizar"
     if getattr(supervisor, "evento_pendente", None) is not None:
         return "criar"
     operacao = getattr(supervisor, "operacao_pendente", None)
@@ -151,31 +194,37 @@ def _acao_pendente(supervisor: AgenteSupervisor) -> str | None:
     return None
 
 
-def respostas_da_confirmacao(supervisor: AgenteSupervisor, confirmado: bool) -> Iterator[str]:
-    """Executa o clique em Sim ou Não e devolve as linhas NDJSON da resposta."""
+_STATUS_CONFIRMADO = {
+    "criar": "Criando eventos no Google Agenda…",
+    "planejar": "Criando eventos do cronograma…",
+    "buscar": "Procurando o evento…",
+    "visualizar": "Consultando sua agenda…",
+    "editar": "Editando no Google Agenda…",
+    "excluir": "Excluindo do Google Agenda…",
+}
+
+
+def respostas_da_confirmacao(
+    supervisor: AgenteSupervisor, confirmado: bool, valores: dict | None = None
+) -> Iterator[str]:
+    """Executa o clique em Confirmar/Sim ou Cancelar/Não e devolve as linhas NDJSON da resposta."""
     if confirmado:
-        mensagens = {
-            "criar": "Criando eventos no Google Agenda…",
-            "editar": "Atualizando eventos no Google Agenda…",
-            "excluir": "Excluindo eventos do Google Agenda…",
-            "planejar": "Criando eventos do cronograma…",
-        }
-        yield _linha({
-            "tipo": "status",
-            "valor": mensagens.get(
-                _acao_pendente(supervisor), "Atualizando o Google Agenda…"
-            ),
-        })
+        acao = _acao_pendente(supervisor)
+        yield _linha({"tipo": "status", "valor": _STATUS_CONFIRMADO.get(acao, "Criando no Google Agenda…")})
 
     with _lock:
         pendente = _acao_pendente(supervisor)
         try:
             if getattr(supervisor, "lote_pendente", None) is not None:
                 resposta = supervisor._confirmar_lote(confirmado)
+            elif pendente == "buscar":
+                resposta = supervisor.confirmar_busca(confirmado, valores)
+            elif pendente == "visualizar":
+                resposta = supervisor.confirmar_consulta(confirmado, valores)
             elif pendente == "criar":
-                resposta = supervisor.confirmar_evento(confirmado)
+                resposta = supervisor.confirmar_evento(confirmado, valores)
             elif pendente in ("editar", "excluir"):
-                resposta = supervisor._confirmar_operacao_evento(confirmado)
+                resposta = supervisor._confirmar_operacao_evento(confirmado, valores)
             elif pendente == "planejar":
                 resposta = supervisor.confirmar_agendamento(confirmado)
                 dados = resposta.get("dados")
@@ -201,8 +250,15 @@ def _linhas_da_resposta(resposta: dict) -> Iterator[str]:
         resposta = {**resposta, "mensagem": MENSAGEM_NAO_ENTENDI}
 
     mensagem = str(resposta.get("mensagem") or "Não consegui responder agora.")
+    if resposta.get("status") in ("erro", "esclarecimento"):
+        mensagem = com_pedido_novo(mensagem, resposta.get("pedido") or resposta.get("acao"))
     pede_confirmacao = resposta.get("status") == "confirmacao"
-    if pede_confirmacao and mensagem != USE_OS_BOTOES:
+    formulario = resposta.get("formulario") if pede_confirmacao else None
+    if not isinstance(formulario, dict):
+        formulario = None
+    if formulario is not None:
+        mensagem = texto_do_cartao(formulario)
+    elif pede_confirmacao and mensagem != USE_OS_BOTOES:
         mensagem = _PEDE_PARA_DIGITAR.sub("", mensagem).strip() or USE_OS_BOTOES
     for pedaco in re.findall(r"\S+\s*|\s+", mensagem):
         yield _linha({"tipo": "token", "valor": pedaco})
@@ -216,8 +272,14 @@ def _linhas_da_resposta(resposta: dict) -> Iterator[str]:
     elif resposta.get("status") == "indisponivel" and resposta.get("acao") != "fora_escopo":
         yield _linha({"tipo": "sugerir_painel_manual"})
 
-    if pede_confirmacao:
-        yield _linha({"tipo": "pedir_confirmacao"})
+    if formulario is not None:
+        yield _linha({"tipo": "pedir_formulario", "formulario": formulario})
+    elif pede_confirmacao:
+        linha = {"tipo": "pedir_confirmacao"}
+        if resposta.get("permissao_dia_inteiro") is True:
+            # Evento num dia ocupado o dia inteiro: os botões dizem o que vai acontecer.
+            linha["rotulos"] = {"sim": "Agendar mesmo assim", "nao": "Cancelar"}
+        yield _linha(linha)
 
     opcoes = resposta.get("quick_replies")
     if isinstance(opcoes, list) and all(isinstance(opcao, str) for opcao in opcoes):
@@ -229,13 +291,123 @@ def _linhas_da_resposta(resposta: dict) -> Iterator[str]:
         yield _linha({"tipo": "fim_conversa"})
 
 
+# O que a consulta vai verificar (ainda não verificou): o texto não pode soar como resultado.
+_CONSULTAS = {"livres": "quais horários estão livres", "eventos": "quais compromissos estão marcados",
+              "conflitos": "se há eventos em conflito"}
+
+
+def _data_br(data: str | None) -> str:
+    """"2026-12-03" -> "03/12/2026"."""
+    return "/".join(reversed(str(data or "")[:10].split("-")))
+
+
+def _periodo_por_extenso(inicio: str | None, fim: str | None) -> str:
+    """"no dia 03/12/2026, entre 08:00 e 12:00" (fim à meia-noite = 23:59 do dia anterior)."""
+    try:
+        a, b = datetime.fromisoformat(str(inicio)), datetime.fromisoformat(str(fim))
+    except ValueError:
+        return ""
+    if b.time() == datetime.min.time() and b.date() > a.date():
+        b -= timedelta(minutes=1)
+    if a.date() == b.date():
+        return f"no dia {a:%d/%m/%Y}, entre {a:%H:%M} e {b:%H:%M}"
+    return f"entre {a:%d/%m/%Y} às {a:%H:%M} e {b:%d/%m/%Y} às {b:%H:%M}"
+
+
+def texto_do_cartao(formulario: dict) -> str:
+    """Texto acima do cartão de confirmação (o cartão mostra os dados)."""
+    acao = formulario.get("acao")
+    if acao == "visualizar":
+        # Diz o que vai verificar e que ainda não verificou: "o dia inteiro" é o
+        # período da busca, não o resultado.
+        texto = (f"Vou verificar na sua agenda **{_CONSULTAS.get(formulario.get('tipo'), 'o que está marcado')}** "
+                 f"{_periodo_por_extenso(formulario.get('inicio'), formulario.get('fim'))}.\n\n"
+                 "Ainda não consultei. Confira o período no cartão abaixo e clique em **Consultar** "
+                 "para ver o resultado.")
+    elif acao == "buscar":
+        hora = formulario.get("hora")
+        operacao = "editar" if formulario.get("operacao") == "editar" else "excluir"
+        texto = (f"Para {operacao}, primeiro preciso encontrar o evento **{formulario.get('titulo')}** "
+                 f"na sua agenda. Vou procurar no dia {_data_br(formulario.get('data'))}"
+                 + (f", com início às {hora}" if hora else ", em qualquer horário") + ".\n\n"
+                 "Ainda não procurei. Confira o dia e a hora no cartão abaixo e clique em **Procurar**; "
+                 f"depois eu mostro o evento encontrado para você confirmar antes de {operacao}.")
+    elif acao == "criar":
+        recorrencia = formulario.get("resumo_recurrence")
+        repeticao = f" com recorrência: {recorrencia}" if recorrencia else ""
+        texto = (
+            f"Vou criar **{formulario.get('titulo')}**{repeticao}. "
+            "Confira o dia e o horário abaixo e confirme."
+        )
+    elif acao == "editar":
+        titulo = (formulario.get("evento") or {}).get("titulo")
+        if formulario.get("inicio"):
+            texto = f"Vou editar **{titulo}**. Confira o novo dia e horário abaixo e confirme."
+        else:
+            texto = f"Vou editar **{titulo}**. Confira as mudanças abaixo e confirme."
+    else:
+        titulo = (formulario.get("evento") or {}).get("titulo")
+        texto = f"Vou excluir **{titulo}**. Confira o evento abaixo e confirme."
+    # O que foi corrigido no cartão não serviu: o cartão volta, com o motivo em destaque nele.
+    if formulario.get("aviso"):
+        return "Esse dia ou horário não deu certo. Confira o motivo no cartão abaixo e ajuste."
+    if formulario.get("sobreposicoes"):
+        verbo = "agendar" if acao == "criar" else "salvar"
+        fixos = [s for s in formulario["sobreposicoes"] if s.get("fixo")]
+        if len(fixos) == len(formulario["sobreposicoes"]):
+            # Só horário fixo: não está no Google Agenda, então a pessoa não o vê lá.
+            onde = "um horário fixo seu (que não está no Google Agenda)"
+        elif fixos:
+            onde = "outros compromissos: um evento da sua agenda e um horário fixo seu (que não está no Google Agenda)"
+        else:
+            onde = "outro evento da sua agenda"
+        return (f"{texto}\n\n**Atenção:** esse horário se sobrepõe a {onde}. "
+                f"Veja no cartão e decida se quer {verbo} mesmo assim.")
+    return texto
+
+
+# Depois de uma falha, o Supervisor não continua o pedido anterior (não tem
+# memória): a pessoa precisa mandar o pedido inteiro de novo. O que incluir e um
+# exemplo, por tipo de pedido.
+_PEDIDO_NOVO = {
+    "visualizar": ("o que quer ver e o dia ou período", "Quais horários livres eu tenho amanhã à tarde?"),
+    "criar": ("o título, o dia e os horários de início e fim", "Marque estudar cálculo amanhã das 14h às 16h"),
+    "editar": ("o nome do evento, o dia, a hora e o que vai mudar",
+               "Mude a reunião de sexta às 10h para das 16h às 17h"),
+    "excluir": ("o nome do evento, o dia e a hora", "Exclua a reunião de sexta às 10h"),
+}
+# Frase que o Supervisor (ou a LLM) já põe em algumas mensagens ("Envie um novo
+# pedido completo."): sai, porque o bloco de orientação substitui.
+_PEDE_PEDIDO_NOVO = re.compile(r"\s*[^.?!\n]*\bnovo pedido\b[^.?!\n]*[.?!]?", re.IGNORECASE)
+
+
+def com_pedido_novo(mensagem: str, pedido: str | None) -> str:
+    """Mensagem de falha + a orientação explícita de mandar um novo pedido completo."""
+    mensagem = _PEDE_PEDIDO_NOVO.sub("", mensagem).strip()
+    if pedido in _PEDIDO_NOVO:
+        incluir, exemplo = _PEDIDO_NOVO[pedido]
+        orientacao = (f"Inclua tudo de novo: {incluir}. Por exemplo: _\"{exemplo}\"_")
+    else:
+        orientacao = ("Inclua tudo de novo, por exemplo: _\"Quais horários livres eu tenho amanhã?\"_, "
+                      "_\"Marque estudar cálculo amanhã das 14h às 16h\"_ ou "
+                      "_\"Exclua a reunião de sexta às 10h\"_.")
+    return (f"{mensagem}\n\n**Para tentar de novo, envie um novo pedido completo, em uma única mensagem.** "
+            f"Eu não continuo o pedido anterior. {orientacao}")
+
+
 def conversa_terminou(resposta: dict) -> bool:
     """Operação de agenda concluída ou plano agendado/cancelado/impossível."""
     status, acao = resposta.get("status"), resposta.get("acao")
     if resposta.get("encerrar_conversa") is True:
         return True
+    # Falha: a mensagem pede um novo pedido completo, então a conversa acaba aqui
+    # (a próxima mensagem começa do zero, sem o pedido que falhou).
+    if status in ("erro", "esclarecimento"):
+        return True
     if acao in ("criar", "editar", "excluir"):
         return status in ("sucesso", "parcial", "cancelado")
+    if acao == "visualizar":
+        return status == "cancelado"
     if acao == "planejar":
         return status in ("sucesso", "parcial", "cancelado") or resposta.get("classificacao") == "impossivel"
     return False
@@ -244,10 +416,17 @@ def conversa_terminou(resposta: dict) -> bool:
 def zerar_supervisor(supervisor: AgenteSupervisor) -> None:
     """Esquece qualquer confirmação pendente (evento avulso ou cronograma)."""
     supervisor.evento_pendente = None
+    supervisor.sobreposicoes_mostradas = []
     supervisor.cronograma_pendente = None
     supervisor.operacao_pendente = None
     supervisor.lote_pendente = None
     supervisor.exclusao_recorrente_pendente = None
+    supervisor.consulta_pendente = None
+    supervisor.busca_pendente = None
+    supervisor.autorizacao_dia_inteiro_pendente = None
+    supervisor.dias_inteiros_autorizados = []
+    supervisor.dias_inteiros_do_evento = []
+    supervisor.resumo_recurrence_pendente = None
 
 
 @router.post("/chat/reiniciar", status_code=204)
@@ -263,7 +442,10 @@ def reiniciar_chat(request: Request) -> Response:
 @router.post("/chat/confirmar")
 def chat_confirmar(corpo: ConfirmarChatRequest, request: Request) -> StreamingResponse:
     return StreamingResponse(
-        respostas_da_confirmacao(_supervisor(request), corpo.confirmado),
+        respostas_da_confirmacao(
+            _supervisor(request), corpo.confirmado,
+            corpo.valores.model_dump(exclude_none=True) if corpo.valores else None
+        ),
         media_type="application/x-ndjson",
     )
 

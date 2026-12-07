@@ -28,9 +28,9 @@ export function FinalCta({ isAuthenticated, onSignIn }: SignInProps) {
             Qual projeto você vem adiando?
           </h2>
           <p className="mx-auto mt-4 max-w-xl text-muted">
-            Conecte o seu Google Agenda, conte a meta e veja a semana se organizar em blocos de
-            foco. Você continua no controle: edita tudo manualmente e revoga o acesso quando
-            quiser.
+            Conecte o seu Google Agenda, descreva o projeto e veja as etapas encaixadas nos seus
+            horários livres. Você continua no controle: confirma cada mudança, ajusta pelo painel
+            Agenda e revoga o acesso quando quiser.
           </p>
           <Button
             size="lg"

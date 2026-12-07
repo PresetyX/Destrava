@@ -47,6 +47,7 @@ class Bloco(BaseModel):
     tipo: Literal["sono", "evento", "dia_inteiro", "manual"] = "evento"
     recurring_event_id: str | None = None
     original_start_time: str | None = None
+    transparencia: Literal["opaque", "transparent"] | None = None
 
 
 class HorarioLivre(BaseModel):

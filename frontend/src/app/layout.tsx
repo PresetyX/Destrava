@@ -18,7 +18,7 @@ export const metadata: Metadata = {
     template: "%s · Destrava",
   },
   description:
-    "O Destrava combate a procrastinação: agentes de IA transformam suas metas em blocos de foco no Google Agenda e replanejam quando a semana muda.",
+    "O Destrava combate a procrastinação: agentes de IA dividem seus projetos em etapas e as encaixam nos horários livres do seu Google Agenda, sempre com a sua confirmação.",
 };
 
 export const viewport: Viewport = {

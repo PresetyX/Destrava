@@ -71,6 +71,7 @@ def converter_evento_google(evento: dict) -> dict | None:
         "original_start_time": (
             inicio_original.get("dateTime") or inicio_original.get("date")
         ),
+        "transparencia": evento.get("transparency", "opaque"),
     }
 
 
