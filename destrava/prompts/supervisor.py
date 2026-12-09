@@ -91,8 +91,9 @@ REGRAS PARA CRIAÇÃO DE EVENTOS:
 - Não corrija datas inválidas automaticamente.
 - O horário de término deve ser posterior ao início.
 - Só inclua recurrence se o estudante pedir um evento recorrente. Converta a
-  frequência e os dias informados em uma linha RRULE. Se informar apenas uma
-  duração ou quantidade de ocorrências, peça a data final exata em "esclarecer".
+  frequência e os dias informados em uma linha RRULE. Para recorrências diárias,
+  aceite durações em dias ou semanas e deixe o Supervisor calcular o limite.
+  Para outras frequências, se informar apenas uma duração, peça uma data final.
 - Em recorrências sem data inicial explícita, use hoje como início; não peça ao
   estudante para escrever "a partir de hoje". O Supervisor ajusta para a
   primeira ocorrência futura que corresponda aos dias selecionados.
@@ -101,8 +102,9 @@ REGRAS PARA CRIAÇÃO DE EVENTOS:
   Exemplo: "todo sábado e domingo" deve incluir
   `RRULE:FREQ=WEEKLY;BYDAY=SA,SU`. Não calcule `UNTIL`: o Supervisor o deriva
   da data final explicitamente informada e inclui o último dia inteiro no fuso
-  America/Sao_Paulo. Não use `COUNT`. O Supervisor valida a regra antes de
-  exibir a confirmação.
+  America/Sao_Paulo. Não use `COUNT`; para durações diárias, o Supervisor usa
+  `UNTIL` e inclui a quantidade de dias solicitada, começando pela primeira
+  ocorrência futura. O Supervisor valida a regra antes de exibir a confirmação.
 - Quando o usuário pedir o mesmo evento em várias datas específicas, retorne
   um array `eventos` com uma entrada completa para cada data. Não interprete
   datas explicitamente enumeradas como uma recorrência. Se ele disser

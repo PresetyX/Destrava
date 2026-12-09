@@ -318,13 +318,37 @@ _MESES = {
 }
 
 
+def _duracao_diaria_em_dias(texto: str) -> int | None:
+    """Converte uma duração diária de dias/semanas para um número de dias."""
+    duracao = re.search(
+        r"\b(?:por|durante|pelos?\s+proximos?|nos?\s+proximos?)\s+"
+        r"(\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s+"
+        r"(dias?|semanas?)\b",
+        _normalizar(texto),
+    )
+    if not duracao:
+        return None
+    quantidade = (
+        int(duracao.group(1))
+        if duracao.group(1).isdigit()
+        else _NUMEROS_INTERVALO[duracao.group(1)]
+    )
+    return quantidade * (7 if duracao.group(2).startswith("semana") else 1)
+
+
 def _data_limite_recurrencia(
-    texto: str, data_inicio: date
+    texto: str, data_inicio: date, permitir_duracao_diaria: bool = False
 ) -> tuple[date | None, str | None]:
-    """Interpreta o limite da recorrência informado depois de "até"."""
+    """Interpreta o limite explícito ou a duração de uma recorrência diária."""
     normalizado = _normalizar(texto)
     limite = re.search(r"\bate\b(.*)$", normalizado)
     if limite is None:
+        if permitir_duracao_diaria:
+            dias = _duracao_diaria_em_dias(normalizado)
+            if dias is not None:
+                if dias < 1:
+                    return None, "A duração da recorrência deve ser maior que zero."
+                return data_inicio + timedelta(days=dias - 1), None
         return None, None
 
     trecho = limite.group(1)
@@ -456,6 +480,8 @@ def _interpretar_recurrence(
     semanal = bool(re.search(
         r"\b(?:semanal\w*|semanas?|vez(?:es)?\s+por\s+semana)\b", agenda
     ))
+    if diario and _duracao_diaria_em_dias(agenda) is not None:
+        semanal = False
     mensal = bool(re.search(r"\bmensal\w*|\bmes(?:es)?\b|vez(?:es)?\s+por\s+mes\b", agenda))
 
     if intervalo:
@@ -527,7 +553,9 @@ def _interpretar_recurrence(
         resumo_frequencia = (
             f"Todo dia {dia}" if passo == 1 else f"A cada {passo} meses, dia {dia}"
         )
-    data_limite, erro_limite = _data_limite_recurrencia(texto, inicio.date())
+    data_limite, erro_limite = _data_limite_recurrencia(
+        texto, inicio.date(), permitir_duracao_diaria=diario
+    )
     if erro_limite:
         return None, None, erro_limite
     if data_limite is None and re.search(
@@ -596,6 +624,35 @@ def _primeiro_inicio_recurrencia_semanal(
     return inicio + timedelta(days=deslocamento)
 
 
+def _primeiro_inicio_recurrencia_diaria_futura(
+    inicio: datetime, fim: datetime, recurrence: list[str], agora: datetime
+) -> tuple[datetime, datetime]:
+    """Avança DTSTART até a próxima ocorrência diária quando o horário já passou."""
+    inicio = inicio.replace(tzinfo=config.FUSO) if inicio.tzinfo is None else inicio.astimezone(config.FUSO)
+    fim = fim.replace(tzinfo=config.FUSO) if fim.tzinfo is None else fim.astimezone(config.FUSO)
+    agora = agora.replace(tzinfo=config.FUSO) if agora.tzinfo is None else agora.astimezone(config.FUSO)
+    regra = next(
+        (linha.partition(":")[2] for linha in recurrence if linha.startswith("RRULE:")),
+        "",
+    )
+    componentes = dict(
+        parte.split("=", 1) for parte in regra.split(";") if "=" in parte
+    )
+    if componentes.get("FREQ") != "DAILY" or inicio > agora:
+        return inicio, fim
+    try:
+        intervalo = int(componentes.get("INTERVAL", "1"))
+    except ValueError:
+        return inicio, fim
+    if intervalo < 1:
+        return inicio, fim
+    dias_passados = max(0, (agora.date() - inicio.date()).days)
+    ciclos = dias_passados // intervalo + 1
+    novo_inicio = inicio + timedelta(days=ciclos * intervalo)
+    deslocamento = novo_inicio - inicio
+    return novo_inicio, fim + deslocamento
+
+
 def _validar_e_resumir_recurrence(
     recurrence: list[str],
     inicio: datetime,
@@ -626,7 +683,17 @@ def _validar_e_resumir_recurrence(
             return None, None, "A regra de recorrência contém um campo inválido ou duplicado."
         componentes[chave] = valor
 
-    campos_suportados = {"FREQ", "INTERVAL", "BYDAY", "BYMONTHDAY", "UNTIL"}
+    campos_suportados = {"FREQ", "INTERVAL", "BYDAY", "BYMONTHDAY", "UNTIL", "COUNT"}
+    if "COUNT" in componentes:
+        try:
+            quantidade = int(componentes["COUNT"])
+        except ValueError:
+            return None, None, "COUNT deve ser um número inteiro positivo."
+        if quantidade < 1:
+            return None, None, "COUNT deve ser um número inteiro positivo."
+        if data_limite_solicitada is None:
+            return None, None, "COUNT só é aceito quando o pedido informa a duração da recorrência."
+        componentes.pop("COUNT")
     if set(componentes) - campos_suportados:
         return None, None, "A regra de recorrência contém campos ainda não suportados."
     frequencia = componentes.get("FREQ", "").upper()
@@ -2279,6 +2346,18 @@ class AgenteSupervisor:
                             "inicio": inicio_alinhado.isoformat(),
                             "fim": (fim_bruto + deslocamento).isoformat(),
                         }
+                    inicio_diario, fim_diario = _primeiro_inicio_recurrencia_diaria_futura(
+                        datetime.fromisoformat(item["inicio"]),
+                        datetime.fromisoformat(item["fim"]),
+                        recurrence_bruta,
+                        datetime.now(config.FUSO),
+                    )
+                    if inicio_diario != datetime.fromisoformat(item["inicio"]):
+                        item = {
+                            **item,
+                            "inicio": inicio_diario.isoformat(),
+                            "fim": fim_diario.isoformat(),
+                        }
                 except (KeyError, TypeError, ValueError):
                     return {
                         "status": "esclarecimento",
@@ -2328,7 +2407,16 @@ class AgenteSupervisor:
                             "mensagem": "A recorrência interpretada está inválida. Informe os dias e a data final.",
                         }
                     data_limite_solicitada, erro_limite = _data_limite_recurrencia(
-                        pedido, inicio.date()
+                        pedido,
+                        inicio.date(),
+                        permitir_duracao_diaria=any(
+                            re.search(
+                                r"(?:^|;)FREQ=DAILY(?:;|$)",
+                                linha.partition(":")[2].upper(),
+                            )
+                            for linha in recurrence_modelo
+                            if linha.upper().startswith("RRULE:")
+                        ),
                     )
                     if erro_limite:
                         return {
@@ -2362,7 +2450,16 @@ class AgenteSupervisor:
                 inicio_ajustado = _primeiro_inicio_recurrencia_semanal(inicio, recurrence)
                 if inicio_ajustado.date() != inicio.date():
                     data_limite, erro_limite = _data_limite_recurrencia(
-                        pedido, inicio.date()
+                        pedido,
+                        inicio.date(),
+                        permitir_duracao_diaria=any(
+                            re.search(
+                                r"(?:^|;)FREQ=DAILY(?:;|$)",
+                                linha.partition(":")[2].upper(),
+                            )
+                            for linha in recurrence
+                            if linha.upper().startswith("RRULE:")
+                        ),
                     )
                     if erro_limite:
                         return {

@@ -907,6 +907,49 @@ def test_recorrencia_com_duracao_sem_data_exata_pede_esclarecimento():
     criador.executar_json.assert_not_called()
 
 
+@pytest.mark.parametrize("hora_inicio", [10, 16])
+@pytest.mark.parametrize("modelo_inclui_count", [True, False])
+def test_recorrencia_diaria_por_duas_semanas_usa_proxima_data_futura(
+    monkeypatch, hora_inicio, modelo_inclui_count
+):
+    class DataFixa(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 9, 15, 0, tzinfo=tz or config.FUSO)
+
+    monkeypatch.setattr("destrava.agents.supervisor.datetime", DataFixa)
+    inicio = datetime(2026, 12, 9, hora_inicio, tzinfo=config.FUSO)
+    evento = {
+        "titulo": "Futebol",
+        "inicio": inicio.isoformat(),
+        "fim": (inicio + timedelta(hours=1)).isoformat(),
+    }
+    if modelo_inclui_count:
+        evento["recurrence"] = ["RRULE:FREQ=DAILY;COUNT=14"]
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        criador=simular_criador(),
+        consultar_llm=simular_llm("criar", evento),
+    )
+
+    resposta = supervisor.executar(
+        f"Crie um evento todos os dias por 2 semanas chamado Futebol, "
+        f"das {hora_inicio}h às {hora_inicio + 1}h"
+    )
+
+    assert resposta["status"] == "confirmacao"
+    data_inicio_esperada = date(2026, 12, 10) if hora_inicio <= 15 else date(2026, 12, 9)
+    assert datetime.fromisoformat(supervisor.evento_pendente["inicio"]).date() == data_inicio_esperada
+    data_final_esperada = data_inicio_esperada + timedelta(days=13)
+    ultimo_instante = (
+        datetime.combine(data_final_esperada + timedelta(days=1), time.min, tzinfo=config.FUSO)
+        - timedelta(seconds=1)
+    ).astimezone(timezone.utc)
+    assert supervisor.evento_pendente["recurrence"] == [
+        f"RRULE:FREQ=DAILY;UNTIL={ultimo_instante:%Y%m%dT%H%M%SZ}"
+    ]
+
+
 # TESTE 6 - Verifica o cancelamento com "não".
 def test_confirmacao_nao_cancela():
     evento = evento_teste()
