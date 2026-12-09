@@ -296,3 +296,25 @@ def test_encaixe_respeita_o_sono_do_perfil(monkeypatch):
     eventos, _ = encaixar_tarefas_pomodoro([{"titulo": "Tarefa", "story_points": 1}], livres, agora=agora)
 
     assert eventos[0]["inicio"].startswith("2026-11-20T09:00")
+
+
+def test_tempo_real_entra_na_media_da_conta_e_passa_a_valer():
+    perfil.ativar_conta(EMAIL)
+    perfil.salvar_calibracao(40, [40, 80, None])  # 2 respostas conhecidas = peso 2
+
+    nova = perfil.registrar_tempo_real(70)
+
+    assert nova == 50  # (40 x 2 + 70) / 3
+    assert pomodoro.MINUTOS_POR_STORY_POINT == 50
+    calibracao = perfil.obter_perfil(EMAIL)["calibracao"]
+    assert calibracao["observacoes"] == 3 and calibracao["respostas"] == [40, 80, None]
+    perfil.ativar_conta(None)
+    perfil.ativar_conta(EMAIL)
+    assert pomodoro.MINUTOS_POR_STORY_POINT == 50
+
+
+def test_tempo_real_sem_calibracao_parte_do_padrao_e_respeita_os_limites():
+    perfil.ativar_conta(EMAIL)
+
+    assert perfil.registrar_tempo_real(100) == 80  # (60 x 1 + 100) / 2
+    assert perfil.registrar_tempo_real(5000) == perfil.MINUTOS_SP_MAXIMO

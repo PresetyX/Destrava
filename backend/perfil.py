@@ -201,14 +201,57 @@ def calcular_minutos_por_story_point(respostas: list[int | None], pontos: list[i
 
 
 def salvar_calibracao(minutos_por_sp: float, respostas: list[int | None]) -> None:
-    """Aplica a calibração e, com uma conta ativa, grava no perfil dela."""
+    """Aplica a calibração e, com uma conta ativa, grava no perfil dela.
+
+    A calibração vale como ``observacoes`` tarefas na média (as respostas
+    conhecidas; pelo menos 1). Cada tarefa concluída depois soma uma
+    observação (registrar_tempo_real).
+    """
     minutos = round(minutos_por_sp)
     pomodoro.MINUTOS_POR_STORY_POINT = minutos
     if _email_ativo:
         _atualizar_perfil(
             _email_ativo,
-            calibracao={"minutos_por_story_point": minutos, "respostas": respostas},
+            calibracao={
+                "minutos_por_story_point": minutos,
+                "media": float(minutos_por_sp),
+                "observacoes": max(1, sum(r is not None for r in respostas)),
+                "respostas": respostas,
+            },
         )
+
+
+def registrar_tempo_real(minutos_por_sp: float) -> float:
+    """Soma o tempo real de uma tarefa concluída à média da conta e passa a usá-la.
+
+    Média ponderada: (média x observações + nova) / (observações + 1). O
+    resultado (entre 5 e 480 min) vira pomodoro.MINUTOS_POR_STORY_POINT, que
+    converte story points em minutos no planejamento, no replanejamento e no
+    encaixe. Com uma conta ativa, fica salvo na calibração do perfil.
+    Returns: a nova média (sem arredondar).
+    """
+    calibracao = (obter_perfil(_email_ativo).get("calibracao") or {}) if _email_ativo else {}
+    media = calibracao.get("media", calibracao.get("minutos_por_story_point"))
+    if media is None:
+        media = float(pomodoro.MINUTOS_POR_STORY_POINT)
+    observacoes = calibracao.get("observacoes")
+    if not isinstance(observacoes, int) or observacoes < 1:
+        respostas = calibracao.get("respostas") or []
+        observacoes = max(1, sum(r is not None for r in respostas))
+    nova = (float(media) * observacoes + float(minutos_por_sp)) / (observacoes + 1)
+    nova = min(max(nova, MINUTOS_SP_MINIMO), MINUTOS_SP_MAXIMO)
+    pomodoro.MINUTOS_POR_STORY_POINT = round(nova)
+    if _email_ativo:
+        _atualizar_perfil(
+            _email_ativo,
+            calibracao={
+                **calibracao,
+                "minutos_por_story_point": round(nova),
+                "media": nova,
+                "observacoes": observacoes + 1,
+            },
+        )
+    return nova
 
 
 def validar_min_free_slot(minutos: int) -> int:

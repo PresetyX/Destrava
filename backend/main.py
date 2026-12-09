@@ -493,7 +493,7 @@ def replanejar_etapa(corpo: ReplanejarEtapaRequest, request: Request) -> dict[st
 
 
 def _registrar_observacao(minutos_por_story_point: float) -> None:
-    """Soma uma tarefa real à média de minutos por story point."""
+    """Soma uma tarefa real à média de minutos por story point e passa a usá-la."""
     global media_minutos_por_story_point, _quantidade_observacoes_media
     with _LOCK_HISTORICO:
         total_observacoes = _quantidade_observacoes_media + 1
@@ -503,8 +503,12 @@ def _registrar_observacao(minutos_por_story_point: float) -> None:
         ) / total_observacoes
         _quantidade_observacoes_media = total_observacoes
         _salvar_historico()
+        # A média da conta ativa passa a valer: story points -> minutos no
+        # planejamento, no replanejamento e no encaixe (pomodoro).
+        media_da_conta = perfil.registrar_tempo_real(minutos_por_story_point)
 
-    print(f"Nova média de minutos por story point: {media_minutos_por_story_point:.2f}")
+    print(f"Nova média de minutos por story point: {media_da_conta:.2f} "
+          f"(agora {perfil.pomodoro.MINUTOS_POR_STORY_POINT} min por story point)")
 
 
 # Usada também ao concluir uma etapa no painel (backend/calendario.py).
