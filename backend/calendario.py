@@ -283,7 +283,7 @@ def _registrar_amostra_especializada(id_evento: str, evento: dict, minutos: int,
 
 
 def _registrar_amostra_global(id_evento: str, evento: dict, minutos: int, fracao: float | None) -> None:
-    """Alimenta o dataset global e dispara retreinamento automático."""
+    """Alimenta o dataset global (o treino do modelo global continua manual)."""
     import sys
     registrar_e_atualizar_global = sys.modules[__name__].registrar_e_atualizar_global
 
@@ -299,7 +299,6 @@ def _registrar_amostra_global(id_evento: str, evento: dict, minutos: int, fracao
         registrar_e_atualizar_global(
             texto=texto,
             story_points=story_points_reais,
-            sincrono=False,
         )
     except Exception as erro:
         print(f"Não consegui atualizar o modelo global: {erro}")
