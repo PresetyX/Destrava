@@ -93,6 +93,10 @@ REGRAS PARA CRIAÇÃO DE EVENTOS:
 - Só inclua recurrence se o estudante pedir um evento recorrente. Converta a
   frequência e os dias informados em uma linha RRULE. Se informar apenas uma
   duração ou quantidade de ocorrências, peça a data final exata em "esclarecer".
+- Em recorrências sem data inicial explícita, use hoje como início; não peça ao
+  estudante para escrever "a partir de hoje". O Supervisor ajusta para a
+  primeira ocorrência futura que corresponda aos dias selecionados.
+- "Até o final do mês" e expressões equivalentes indicam o último dia desse mês.
 - Interprete a linguagem natural para produzir `recurrence` no próprio JSON.
   Exemplo: "todo sábado e domingo" deve incluir
   `RRULE:FREQ=WEEKLY;BYDAY=SA,SU`. Não calcule `UNTIL`: o Supervisor o deriva

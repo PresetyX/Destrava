@@ -1,6 +1,7 @@
 """Supervisor do Destrava: interpreta, valida, coordena e solicita confirmação.
 """
 
+from calendar import monthrange
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable, Literal
 import re
@@ -320,7 +321,7 @@ _MESES = {
 def _data_limite_recurrencia(
     texto: str, data_inicio: date
 ) -> tuple[date | None, str | None]:
-    """Interpreta a data explícita depois de "até" numa recorrência."""
+    """Interpreta o limite da recorrência informado depois de "até"."""
     normalizado = _normalizar(texto)
     limite = re.search(r"\bate\b(.*)$", normalizado)
     if limite is None:
@@ -328,6 +329,18 @@ def _data_limite_recurrencia(
 
     trecho = limite.group(1)
     encontrado: date | None = None
+    fim_do_mes = re.search(
+        r"\b(?:final|fim)\s+(?:do|deste)\s+mes\b|\bultimo\s+dia\s+(?:do|deste)\s+mes\b",
+        trecho,
+    )
+    if fim_do_mes:
+        ano, mes = data_inicio.year, data_inicio.month
+        if re.search(r"\bproxim[oa]\s+mes\b", trecho):
+            mes += 1
+            if mes > 12:
+                mes, ano = 1, ano + 1
+        encontrado = date(ano, mes, monthrange(ano, mes)[1])
+
     iso = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", trecho)
     brasileiro = re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b", trecho)
     por_extenso = re.search(
@@ -335,19 +348,20 @@ def _data_limite_recurrencia(
         trecho,
     )
     try:
-        if iso:
-            encontrado = date(*(int(parte) for parte in iso.groups()))
-        elif brasileiro:
-            dia, mes = (int(brasileiro.group(i)) for i in (1, 2))
-            ano = int(brasileiro.group(3)) if brasileiro.group(3) else data_inicio.year
-            if ano < 100:
-                ano += 2000
-            encontrado = date(ano, mes, dia)
-        elif por_extenso:
-            dia = int(por_extenso.group(1))
-            mes = _MESES[por_extenso.group(2)]
-            ano = int(por_extenso.group(3)) if por_extenso.group(3) else data_inicio.year
-            encontrado = date(ano, mes, dia)
+        if encontrado is None:
+            if iso:
+                encontrado = date(*(int(parte) for parte in iso.groups()))
+            elif brasileiro:
+                dia, mes = (int(brasileiro.group(i)) for i in (1, 2))
+                ano = int(brasileiro.group(3)) if brasileiro.group(3) else data_inicio.year
+                if ano < 100:
+                    ano += 2000
+                encontrado = date(ano, mes, dia)
+            elif por_extenso:
+                dia = int(por_extenso.group(1))
+                mes = _MESES[por_extenso.group(2)]
+                ano = int(por_extenso.group(3)) if por_extenso.group(3) else data_inicio.year
+                encontrado = date(ano, mes, dia)
     except ValueError:
         return None, "A data final da recorrência não existe. Informe uma data válida."
 
@@ -363,6 +377,46 @@ def _data_limite_recurrencia(
     if encontrado < data_inicio:
         return None, "A data final da recorrência deve ser igual ou posterior ao início do evento."
     return encontrado, None
+
+
+def _data_inicio_recurrencia(
+    texto: str, agora: datetime
+) -> tuple[date | None, str | None]:
+    """Data inicial pedida, ou hoje quando uma recorrência não a especifica."""
+    normalizado = _normalizar(texto)
+    antes_do_limite = re.split(r"\bate\b", normalizado, maxsplit=1)[0]
+    tem_data_inicial = bool(
+        re.search(
+            r"\b(?:hoje|amanha|depois de amanha)\b|"
+            r"(?<!\d)(?:\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{4}-\d{2}-\d{2})(?!\d)|"
+            r"\b\d{1,2}\s+de\s+(?:" + "|".join(_MESES) + r")\b",
+            antes_do_limite,
+        )
+    )
+    if re.search(r"\b(?:a partir de|desde|comecando(?: em)?|iniciando(?: em)?)\b", antes_do_limite):
+        tem_data_inicial = True
+    if not tem_data_inicial:
+        return agora.date(), None
+    data_extenso = re.search(
+        r"\b(\d{1,2})\s+de\s+(" + "|".join(_MESES) + r")(?:\s+de\s+(\d{4}))?\b",
+        antes_do_limite,
+    )
+    if data_extenso:
+        dia = int(data_extenso.group(1))
+        mes = _MESES[data_extenso.group(2)]
+        ano = int(data_extenso.group(3)) if data_extenso.group(3) else agora.year
+        try:
+            data = date(ano, mes, dia)
+        except ValueError:
+            return None, "A data inicial da recorrência não existe. Informe uma data válida."
+        if not data_extenso.group(3) and data < agora.date():
+            try:
+                data = data.replace(year=data.year + 1)
+            except ValueError:
+                return None, "A data inicial da recorrência não existe. Informe uma data válida."
+        return data, None
+    data, erro = _data_do_pedido(antes_do_limite, agora)
+    return data, erro
 
 
 def _interpretar_recurrence(
@@ -2159,6 +2213,55 @@ class AgenteSupervisor:
                     ),
                 }
             recurrence_bruta = item.get("recurrence")
+            recorrencia_pedida_item = recorrencia_mencionada or bool(recurrence_bruta)
+            if recorrencia_pedida_item:
+                data_inicio_pedida, erro_data_inicio = _data_inicio_recurrencia(
+                    pedido, datetime.now(config.FUSO)
+                )
+                if erro_data_inicio:
+                    return {
+                        "status": "esclarecimento",
+                        "acao": "esclarecer",
+                        "mensagem": erro_data_inicio,
+                    }
+                if data_inicio_pedida is not None:
+                    try:
+                        inicio_modelo = datetime.fromisoformat(item["inicio"])
+                        fim_modelo = datetime.fromisoformat(item["fim"])
+                        deslocamento_data = data_inicio_pedida - inicio_modelo.date()
+                        if deslocamento_data:
+                            item = {
+                                **item,
+                                "inicio": (inicio_modelo + timedelta(days=deslocamento_data.days)).isoformat(),
+                                "fim": (fim_modelo + timedelta(days=deslocamento_data.days)).isoformat(),
+                            }
+                    except (TypeError, ValueError):
+                        return {
+                            "status": "esclarecimento",
+                            "acao": "esclarecer",
+                            "mensagem": (
+                                f"Informe uma data e horários válidos para o evento {indice}."
+                            ),
+                        }
+            if recurrence_bruta is None and recorrencia_mencionada:
+                try:
+                    inicio_modelo = datetime.fromisoformat(item["inicio"])
+                    fim_modelo = datetime.fromisoformat(item["fim"])
+                    recurrence_bruta, _, erro_recurrence = _interpretar_recurrence(
+                        pedido, inicio_modelo, fim_modelo
+                    )
+                except (TypeError, ValueError):
+                    recurrence_bruta, erro_recurrence = None, None
+                if erro_recurrence or recurrence_bruta is None:
+                    return {
+                        "status": "esclarecimento",
+                        "acao": "esclarecer",
+                        "mensagem": (
+                            "Não consegui entender a recorrência. "
+                            f"{erro_recurrence or 'Informe se ela é diária, semanal ou mensal.'}"
+                        ),
+                    }
+                item = {**item, "recurrence": recurrence_bruta}
             if (
                 isinstance(recurrence_bruta, list)
                 and all(isinstance(linha, str) for linha in recurrence_bruta)

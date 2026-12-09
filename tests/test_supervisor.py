@@ -650,6 +650,43 @@ def test_recorrencia_llm_normaliza_data_final_para_a_data_pedida():
     ]
 
 
+@pytest.mark.parametrize("modelo_inclui_recurrence", [True, False])
+def test_recorrencia_ate_final_do_mes_usa_ultimo_dia_mesmo_sem_ser_dia_selecionado(
+    monkeypatch, modelo_inclui_recurrence
+):
+    class DataFixa(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 9, 13, 44, tzinfo=tz or config.FUSO)
+
+    monkeypatch.setattr("destrava.agents.supervisor.datetime", DataFixa)
+    inicio_modelo = datetime(2026, 12, 18, 9, tzinfo=config.FUSO)
+    evento = {
+        "titulo": "Sexta",
+        "inicio": inicio_modelo.isoformat(),
+        "fim": (inicio_modelo + timedelta(hours=1)).isoformat(),
+    }
+    if modelo_inclui_recurrence:
+        evento["recurrence"] = ["RRULE:FREQ=WEEKLY;BYDAY=FR"]
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        criador=simular_criador(),
+        consultar_llm=simular_llm("criar", evento),
+    )
+
+    resposta = supervisor.executar(
+        'Crie um evento toda sexta que vá das 9h às 10h e chame "Sexta" '
+        "até o final do mês"
+    )
+
+    assert resposta["status"] == "confirmacao"
+    inicio = datetime.fromisoformat(supervisor.evento_pendente["inicio"])
+    assert inicio.date() == date(2026, 12, 11)
+    assert supervisor.evento_pendente["recurrence"] == [
+        "RRULE:FREQ=WEEKLY;BYDAY=FR;UNTIL=20270101T025959Z"
+    ]
+
+
 @pytest.mark.parametrize("mudar_horario", [False, True])
 def test_cartao_de_recorrencia_aplica_dias_periodo_e_horarios_escolhidos(mudar_horario):
     hoje = datetime.now(config.FUSO).date()
