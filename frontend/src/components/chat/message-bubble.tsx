@@ -1,14 +1,15 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { CalendarPlus, Check, CircleAlert, Square, X } from "lucide-react";
+import { CalendarPlus, Check, CircleAlert, Copy, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LogoMark } from "@/components/ui/logo";
-import { memo } from "react";
+import { memo, useState } from "react";
 import { formatTime } from "@/lib/format";
 import { getModel } from "@/lib/models";
 import type { ChatMessage, ConfirmationLabels } from "@/lib/types";
 import { useChatStore } from "@/store/chat-store";
+import { toast } from "@/store/toast-store";
 import { useUiStore } from "@/store/ui-store";
 import { AllDayCard } from "./all-day-card";
 import { CalendarEventCard } from "./calendar-event-card";
@@ -28,6 +29,18 @@ export const MessageBubble = memo(function MessageBubble({ message }: { message:
 });
 
 function UserMessage({ message }: { message: ChatMessage }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copyMessage() {
+    try {
+      await navigator.clipboard.writeText(message.content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      toast.error("Não foi possível copiar a mensagem.");
+    }
+  }
+
   return (
     <motion.li
       initial={{ opacity: 0, y: 10 }}
@@ -39,9 +52,24 @@ function UserMessage({ message }: { message: ChatMessage }) {
       <div className="max-w-[85%] rounded-2xl rounded-br-md bg-gradient-to-br from-violet-700 to-violet-800 px-4 py-2.5 text-[0.9375rem] leading-relaxed break-words whitespace-pre-wrap shadow-[0_8px_30px_-12px_rgb(189_147_249/0.9)] sm:max-w-[75%]">
         {message.content}
       </div>
-      <time dateTime={message.createdAt} className="mt-1 mr-1 text-[0.68rem] text-slate-500">
-        {formatTime(message.createdAt)}
-      </time>
+      <div className="mt-1 mr-1 flex items-center gap-2">
+        <time dateTime={message.createdAt} className="text-[0.68rem] text-slate-500">
+          {formatTime(message.createdAt)}
+        </time>
+        <button
+          type="button"
+          onClick={copyMessage}
+          aria-label={copied ? "Mensagem copiada" : "Copiar mensagem"}
+          className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[0.68rem] text-slate-500 transition hover:bg-white/5 hover:text-slate-200 focus-visible:outline-2 focus-visible:outline-violet-400"
+        >
+          {copied ? (
+            <Check className="size-3.5 text-emerald-300" aria-hidden="true" />
+          ) : (
+            <Copy className="size-3.5" aria-hidden="true" />
+          )}
+          <span aria-live="polite">{copied ? "Copiado" : "Copiar"}</span>
+        </button>
+      </div>
     </motion.li>
   );
 }
