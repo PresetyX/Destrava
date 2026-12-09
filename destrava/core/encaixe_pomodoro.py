@@ -4,7 +4,8 @@ Regras:
 - Ordem livre: uma etapa só começa depois que TODAS as suas dependências
   terminaram (core/dependencias.py). Em cada brecha, entre as etapas liberadas,
   vale a ordem original do plano, e entra a primeira que cabe inteira na brecha;
-  se nenhuma cabe inteira, a primeira liberada ocupa a brecha e continua depois.
+  se nenhuma cabe inteira, a primeira divisão válida é escolhida.
+  Cada parte dividida tem ao menos metade do tempo de um story point do perfil.
   Sem dependências informadas, cada etapa depende da anterior (a fila de antes).
 - Preservar pelo menos MINIMO_LIVRE_DIA de tempo livre APOS agendar cada tarefa.
 - Sem limite de horas fixo de projeto, desde que a reserva diaria seja preservada.
@@ -13,7 +14,7 @@ Regras:
 
 from collections import defaultdict
 from datetime import datetime, timedelta
-from destrava.core import config, horarios_fixos
+from destrava.core import config, horarios_fixos, pomodoro
 from destrava.core.dependencias import dependencias_da_tarefa
 from destrava.core.pomodoro import gerar_sessoes_pomodoro, minutos_de_trabalho
 
@@ -217,8 +218,9 @@ def encaixar_tarefas_pomodoro(
 
     Percorre as janelas em ordem cronológica. Em cada brecha, escolhe entre as
     etapas liberadas (todas as dependências terminadas): na ordem original, a
-    primeira que cabe inteira; se nenhuma cabe, a primeira liberada ocupa o que
-    der e o resto segue na próxima brecha. Cada etapa pode virar vários eventos
+    primeira que cabe inteira; se nenhuma cabe, a primeira divisão válida.
+    Cada divisão preserva o mínimo de meio story point de foco tanto na parte
+    atual quanto no restante. Cada etapa pode virar vários eventos
     (até em dias diferentes). O Pomodoro é gerado novamente para cada parte, o
     tempo de pausa integra a duração ocupada no calendário, e 2h por dia
     permanecem disponíveis ao estudante. Os eventos saem em ordem cronológica.
@@ -248,6 +250,9 @@ def encaixar_tarefas_pomodoro(
     }
     espera = _dependencias_por_indice(tarefas)
     trabalho_total = [minutos_de_trabalho(tarefa) for tarefa in tarefas]
+    # Ler o valor calibrado do perfil a cada encaixe, nunca fixá-lo na importação.
+    # Arredondar para cima: os eventos trabalham com minutos inteiros.
+    minimo_parte = (pomodoro.MINUTOS_POR_STORY_POINT + 1) // 2
     restante = list(trabalho_total)
     concluida = [total == 0 for total in trabalho_total]
     partes: list[list[dict]] = [[] for _ in tarefas]
@@ -280,8 +285,14 @@ def encaixar_tarefas_pomodoro(
                     escolhida, foco = indice, cabe
                     break
             if escolhida is None:
-                escolhida = liberadas[0]
-                foco = _maior_trabalho_que_cabe(inicio, limite, restante[escolhida], usar_pomodoro)
+                for indice in liberadas:
+                    cabe = _maior_trabalho_que_cabe(inicio, limite, restante[indice], usar_pomodoro)
+                    # Não deixe uma sobra menor que o mínimo: reduza esta parte
+                    # para preservar pelo menos meio story point para depois.
+                    parcial = min(cabe, restante[indice] - minimo_parte)
+                    if parcial >= minimo_parte:
+                        escolhida, foco = indice, parcial
+                        break
             if foco <= 0:
                 break
 

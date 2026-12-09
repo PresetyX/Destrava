@@ -207,17 +207,23 @@ def test_classificacao_supervisor_reaproveita_tranquilo_corrido_impossivel():
 
 
 def test_nao_reinicia_pomodoro_na_mesma_janela_para_eliminar_pausas():
-    # 150 minutos livres - 120 de reserva = 30 minutos disponíveis.
-    # 25 minutos de foco cabem; os 5 restantes não viram outro evento
-    # consecutivo da mesma etapa para burlar a pausa.
+    # 160 minutos livres - 120 de reserva = 40 minutos disponíveis.
+    # A primeira parte recebe 30 minutos de foco e 5 de pausa.
+    # Os 5 minutos restantes não podem virar outro evento.
     eventos, detalhes = encaixar_tarefas_pomodoro(
         [tarefa("Login", 1)],
-        [janela(1, 8, 10, minuto_termino=30), janela(2, 8, 13)], agora=DATA,
+        [
+            janela(1, 8, 10, minuto_termino=40),
+            janela(2, 8, 13)
+        ],
+        agora=DATA,
     )
-    assert len(eventos) == 2
-    assert foco(detalhes[0]["sessoes"]) == 25
-    assert foco(detalhes[1]["sessoes"]) == 35
 
+    assert len(eventos) == 2
+    assert foco(detalhes[0]["sessoes"]) == 30
+    assert foco(detalhes[1]["sessoes"]) == 30
+    assert duracao(eventos[0]) == 35
+    assert duracao(eventos[1]) == 35
 
 def test_confirmacao_de_parte_curta_consulta_ocupados():
     from destrava.agents.supervisor import AgenteSupervisor
