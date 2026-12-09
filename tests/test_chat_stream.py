@@ -507,3 +507,4 @@ def test_pergunta_de_escopo_com_botoes_nao_pede_novo_pedido():
     )
 
     assert "novo pedido" not in _texto(linhas)
+    assert {"tipo": "fim_conversa"} not in linhas

@@ -429,10 +429,16 @@ def conversa_terminou(resposta: dict) -> bool:
     status, acao = resposta.get("status"), resposta.get("acao")
     if resposta.get("encerrar_conversa") is True:
         return True
-    # Falha: a mensagem pede um novo pedido completo, então a conversa acaba aqui
-    # (a próxima mensagem começa do zero, sem o pedido que falhou).
+    opcoes = resposta.get("quick_replies")
+    tem_respostas_rapidas = (
+        isinstance(opcoes, list)
+        and bool(opcoes)
+        and all(isinstance(opcao, str) for opcao in opcoes)
+    )
+    # Esclarecimentos com botões continuam a operação pendente; erros e outros
+    # esclarecimentos pedem um novo pedido completo e encerram a conversa.
     if status in ("erro", "esclarecimento"):
-        return True
+        return not tem_respostas_rapidas
     if acao in ("criar", "editar", "excluir"):
         return status in ("sucesso", "parcial", "cancelado")
     if acao == "visualizar":
