@@ -73,6 +73,18 @@ interface ChatState {
 
 // Kept outside the store: an AbortController is not serializable state.
 let activeRequest: AbortController | null = null;
+let supervisorReset: Promise<void> | null = null;
+
+function resetSupervisor(): Promise<void> {
+  supervisorReset = request<void>("/chat/reiniciar", { method: "POST" }).catch(() => undefined);
+  return supervisorReset;
+}
+
+function synchronizeSupervisor(): Promise<void> {
+  return (supervisorReset ??= request<void>("/chat/reiniciar", { method: "POST" }).catch(
+    () => undefined,
+  ));
+}
 
 /**
  * What blocks typing right now: a question waiting for the Sim or Não buttons, or the deadline
@@ -92,7 +104,7 @@ export const selectAwaitingAnswer = (state: ChatState): boolean => selectBlocked
 /** Clears every pending step: the planner flow here and the Supervisor's "sim/não" on the backend. */
 function startOver(): Promise<void> {
   resetProjectPlanner();
-  return request<void>("/chat/reiniciar", { method: "POST" }).catch(() => undefined);
+  return resetSupervisor();
 }
 
 export const useChatStore = create<ChatState>()(
@@ -227,6 +239,10 @@ export const useChatStore = create<ChatState>()(
           if (get().conversationEnded) {
             set({ messages: [], conversationEnded: false });
             await startOver();
+          } else {
+            // The thread is not persisted, but the backend Supervisor survives browser reloads.
+            // Clear any confirmation left behind before this tab starts a fresh thread.
+            await synchronizeSupervisor();
           }
 
           await exchange(content, (history, modelId, signal) =>
