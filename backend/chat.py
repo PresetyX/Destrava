@@ -21,7 +21,9 @@ Cancelar. "formulario": {"acao", "inicio"?, "fim"?, "tipo"? (visualizar),
 "titulo"? (criar), "evento"? e "alteracoes"? (editar/excluir), "aviso"?,
 "sobreposicoes"? (criar/editar: eventos que já ocupam parte do horário; não
 impedem, a pessoa decide), "resumo_recurrence"? e "recurrence_config"?
-(criar/editar recorrente)}.
+(criar/editar recorrente), "lote"? ({"atual", "total"}: posição do cartão numa
+edição ou exclusão de vários eventos) e "nao_encontrados"? (no 1º cartão do lote:
+eventos do pedido que não foram localizados, com "titulo", "quando" e "motivo")}.
 Na edição, "inicio" e "fim" só vêm quando o horário muda.
 
 POST /chat/confirmar {"confirmado": bool, "valores"?: {"inicio", "fim",
@@ -52,7 +54,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool, model_validator
 
-from backend.database import salvar_storypoints_eventos
+from backend.database import remover_eventos, salvar_storypoints_eventos
 from destrava.agents.planejador import MENSAGEM_NAO_ENTENDI
 from destrava.agents.supervisor import AgenteSupervisor
 from destrava.core import config
@@ -159,6 +161,20 @@ def _acoes_agenda(resposta: dict) -> list[tuple[str, dict]]:
     return []
 
 
+def _esquecer_excluidos(acoes: list[tuple[str, dict]]) -> None:
+    """Eventos excluídos pelo chat saem do banco local (progresso do projeto).
+
+    Uma falha aqui não muda o que já foi feito na agenda.
+    """
+    ids = [evento.get("id") for acao, evento in acoes if acao == "deleted"]
+    if not ids:
+        return
+    try:
+        remover_eventos(ids)
+    except Exception as erro:
+        print(f"Não consegui tirar os eventos excluídos do banco local: {erro}")
+
+
 def modelo_ollama(modelo_frontend: str) -> str:
     """Tag do Ollama para o id do seletor do frontend."""
     return config.MODELOS_CHAT.get(modelo_frontend, config.MODELO)
@@ -240,7 +256,10 @@ def respostas_da_confirmacao(
                 resposta = supervisor.confirmar_agendamento(confirmado)
                 dados = resposta.get("dados")
                 if isinstance(dados, dict):
-                    salvar_storypoints_eventos(dados.get("eventos_criados", []))
+                    # O mesmo projeto que o Supervisor gravou em cada evento do Google.
+                    salvar_storypoints_eventos(
+                        dados.get("eventos_criados", []), projeto_id=dados.get("projeto_id")
+                    )
             else:
                 resposta = {"status": "erro", "acao": "confirmar",
                             "mensagem": "Não há nada aguardando confirmação. Envie um novo pedido."}
@@ -276,7 +295,9 @@ def _linhas_da_resposta(resposta: dict) -> Iterator[str]:
     for pedaco in re.findall(r"\S+\s*|\s+", mensagem):
         yield _linha({"tipo": "token", "valor": pedaco})
 
-    for acao, evento in _acoes_agenda(resposta):
+    acoes = _acoes_agenda(resposta)
+    _esquecer_excluidos(acoes)
+    for acao, evento in acoes:
         yield _linha({"tipo": "acao_agenda", "acao": acao, "evento": evento})
 
     if pede_projeto:
@@ -377,6 +398,18 @@ def texto_do_cartao(formulario: dict) -> str:
             else f"Vou excluir **{titulo}**."
         )
         texto += " Confira o evento abaixo e confirme."
+    lote = formulario.get("lote")
+    if isinstance(lote, dict) and lote.get("total"):
+        texto = f"**Evento {lote.get('atual')} de {lote.get('total')}.** {texto}"
+    nao_encontrados = formulario.get("nao_encontrados")
+    if isinstance(nao_encontrados, list) and nao_encontrados:
+        itens = "\n".join(
+            f"- {item.get('titulo')} ({item.get('quando')}): {item.get('motivo')}"
+            if item.get("quando") else f"- {item.get('titulo')}: {item.get('motivo')}"
+            for item in nao_encontrados if isinstance(item, dict)
+        )
+        texto = (f"Não consegui encontrar:\n{itens}\n\n"
+                 f"Sigo com os que encontrei, um de cada vez.\n\n{texto}")
     # O que foi corrigido no cartão não serviu: o cartão volta, com o motivo em destaque nele.
     if formulario.get("aviso"):
         return "Esse dia ou horário não deu certo. Confira o motivo no cartão abaixo e ajuste."

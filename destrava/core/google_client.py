@@ -212,6 +212,38 @@ def listar_eventos(
             return eventos
 
 
+def listar_eventos_do_projeto(
+    servico: Resource,
+    projeto_id: str,
+    *,
+    id_calendario: str = "primary",
+) -> list[dict[str, Any]]:
+    """Todas as sessões de um plano, pelo código de projeto gravado em cada uma.
+
+    Usa o filtro privateExtendedProperty da API: o código fica em
+    extendedProperties.private.projeto_id desde o agendamento. Não tem limite de
+    datas: devolve sessões passadas e futuras. Eventos excluídos não vêm.
+
+    Returns:
+        Eventos no formato bruto da API do Google.
+    """
+    eventos: list[dict[str, Any]] = []
+    token_pagina: str | None = None
+    while True:
+        resultado = servico.events().list(
+            calendarId=id_calendario,
+            privateExtendedProperty=f"projeto_id={projeto_id}",
+            singleEvents=True,
+            showDeleted=False,
+            maxResults=250,
+            pageToken=token_pagina,
+        ).execute()
+        eventos.extend(resultado.get("items", []))
+        token_pagina = resultado.get("nextPageToken")
+        if not token_pagina:
+            return eventos
+
+
 def obter_evento(
     servico: Resource,
     id_evento: str,

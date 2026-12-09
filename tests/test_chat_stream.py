@@ -508,3 +508,34 @@ def test_pergunta_de_escopo_com_botoes_nao_pede_novo_pedido():
 
     assert "novo pedido" not in _texto(linhas)
     assert {"tipo": "fim_conversa"} not in linhas
+
+
+def test_primeiro_cartao_do_lote_avisa_quem_nao_foi_encontrado():
+    from backend.chat import texto_do_cartao
+
+    texto = texto_do_cartao({
+        "acao": "excluir", "evento": {"titulo": "Plantão"},
+        "lote": {"atual": 1, "total": 2},
+        "nao_encontrados": [{"titulo": "Plantão", "quando": "15/12", "motivo": "não encontrado nessa data"}],
+    })
+
+    assert texto.startswith("Não consegui encontrar:\n- Plantão (15/12): não encontrado nessa data")
+    assert "Sigo com os que encontrei, um de cada vez." in texto
+    assert "**Evento 1 de 2.** Vou excluir" in texto
+
+
+def test_evento_excluido_pelo_chat_sai_do_banco_local(monkeypatch):
+    import backend.chat as chat
+
+    removidos = []
+    monkeypatch.setattr(chat, "remover_eventos", removidos.extend)
+    linhas = _conversar(
+        _cliente(SupervisorFalso({
+            "status": "parcial", "acao": "excluir", "mensagem": "2 de 3 eventos excluídos.",
+            "dados": {"eventos": [{"id": "s1", "titulo": "Plantão"}, {"id": "s2", "titulo": "Plantão"}]},
+        })),
+        ("usuario", "Apague os plantões"),
+    )
+
+    assert [l["acao"] for l in linhas if l["tipo"] == "acao_agenda"] == ["deleted", "deleted"]
+    assert removidos == ["s1", "s2"]

@@ -34,6 +34,8 @@ def inicializar_banco_eventos() -> None:
             conexao.execute(f"ALTER TABLE {TABELA_EVENTOS} ADD COLUMN texto_tarefa TEXT")
         if "projeto_id" not in colunas:
             conexao.execute(f"ALTER TABLE {TABELA_EVENTOS} ADD COLUMN projeto_id TEXT")
+        if "concluido_em" not in colunas:
+            conexao.execute(f"ALTER TABLE {TABELA_EVENTOS} ADD COLUMN concluido_em TEXT")
 
 
 def buscar_storypoints_evento(id_evento: str) -> int | None:
@@ -97,3 +99,64 @@ def salvar_storypoints_eventos(
             """,
             registros,
         )
+
+
+def registrar_conclusao(
+    id_evento: str, concluido_em: str, projeto_id: str | None = None
+) -> dict | None:
+    """Marca o evento como concluído e devolve o progresso do projeto dele.
+
+    projeto_id: o projeto gravado no próprio evento do Google. Completa o banco
+    quando ele não conhece o evento ou não sabe o projeto dele.
+    Returns: {"concluidas", "total"} das sessões (eventos) do mesmo projeto,
+    ou None quando o projeto do evento é desconhecido ou o plano não foi
+    agendado nesta máquina.
+    """
+    inicializar_banco_eventos()
+    with sqlite3.connect(CAMINHO_BANCO_EVENTOS) as conexao:
+        if projeto_id:
+            conexao.execute(
+                f"INSERT OR IGNORE INTO {TABELA_EVENTOS} (id, projeto_id) VALUES (?, ?)",
+                (id_evento, projeto_id),
+            )
+            conexao.execute(
+                f"UPDATE {TABELA_EVENTOS} SET projeto_id = ? WHERE id = ? AND projeto_id IS NULL",
+                (projeto_id, id_evento),
+            )
+        conexao.execute(
+            f"UPDATE {TABELA_EVENTOS} SET concluido_em = COALESCE(concluido_em, ?) WHERE id = ?",
+            (concluido_em, id_evento),
+        )
+        linha = conexao.execute(
+            f"SELECT projeto_id FROM {TABELA_EVENTOS} WHERE id = ?", (id_evento,)
+        ).fetchone()
+        if not linha or not linha[0]:
+            return None
+        total, concluidas, agendadas = conexao.execute(
+            f"SELECT COUNT(*), COUNT(concluido_em), COUNT(storypoints) "
+            f"FROM {TABELA_EVENTOS} WHERE projeto_id = ?",
+            (linha[0],),
+        ).fetchone()
+    # Só o agendamento grava as sessões com story points. Sem nenhuma delas, o
+    # plano foi agendado em outra máquina: este banco não sabe o total, e o
+    # progresso ficaria falso ("1 de 1", projeto concluído).
+    if not agendadas:
+        return None
+    return {"concluidas": int(concluidas), "total": int(total)}
+
+
+def remover_eventos(ids_eventos: list[str]) -> int:
+    """Tira do banco os eventos excluídos da agenda.
+
+    Assim uma sessão apagada deixa de contar no total do projeto, e o
+    progresso pode chegar a 100%. Returns: quantos registros foram removidos.
+    """
+    ids = [id_evento for id_evento in ids_eventos if isinstance(id_evento, str) and id_evento]
+    if not ids:
+        return 0
+    inicializar_banco_eventos()
+    with sqlite3.connect(CAMINHO_BANCO_EVENTOS) as conexao:
+        cursor = conexao.executemany(
+            f"DELETE FROM {TABELA_EVENTOS} WHERE id = ?", [(id_evento,) for id_evento in ids]
+        )
+        return cursor.rowcount

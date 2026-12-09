@@ -226,3 +226,18 @@ def test_sem_credentials_responde_503(monkeypatch):
     resposta = TestClient(app).get("/calendar/events")
     assert resposta.status_code == 503
     assert "OAuth" in resposta.json()["detail"]
+
+
+def test_excluir_pelo_painel_tira_o_evento_do_banco_local(cliente, servico, monkeypatch):
+    import backend.calendario as calendario
+
+    removidos = []
+    monkeypatch.setattr(calendario, "remover_eventos", removidos.extend)
+    criado = cliente.post(
+        "/calendar/events", json={"titulo": "Etapa", "inicio": _amanha(9), "fim": _amanha(10)},
+    ).json()["dados"]["evento"]
+
+    assert cliente.delete(f"/calendar/events/{criado['id']}").json()["status"] == "sucesso"
+    assert removidos == [criado["id"]]
+    assert cliente.delete("/calendar/events/nada").json()["status"] != "sucesso"
+    assert removidos == [criado["id"]]
