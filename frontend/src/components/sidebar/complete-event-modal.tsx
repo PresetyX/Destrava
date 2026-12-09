@@ -1,13 +1,13 @@
 "use client";
 
 import { Check, CircleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import { formatLongDate, formatMinutes, formatTimeRange } from "@/lib/format";
-import type { CalendarEvent } from "@/lib/types";
+import type { CalendarEvent, TaskAchievement } from "@/lib/types";
 import { useCalendarStore } from "@/store/calendar-store";
-import { toast } from "@/store/toast-store";
+import { celebrationTitle, TaskCelebration } from "./task-celebration";
 
 interface CompleteEventModalProps {
   event: CalendarEvent;
@@ -21,13 +21,21 @@ const MAX_MINUTES = 24 * 60;
 /** Keeps only digits, so a negative or fractional time cannot be typed. */
 const digits = (value: string) => value.replace(/\D/g, "").slice(0, 2);
 
-/** Asks the time spent and checks again before a plan step is marked as done. */
+/** Asks the time spent and checks again before a plan step is marked as done; then celebrates it. */
 export function CompleteEventModal({ event, open, onClose }: CompleteEventModalProps) {
   const completeEvent = useCalendarStore((state) => state.completeEvent);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hours, setHours] = useState("");
   const [minutes, setMinutes] = useState("");
+  /** Set once the step is saved: the modal turns into the congratulations screen. */
+  const [done, setDone] = useState<{ achievement: TaskAchievement; spent: number } | null>(null);
+  const continueId = useId();
+
+  // The time fields that had focus are gone: move it to "Continuar".
+  useEffect(() => {
+    if (done) document.getElementById(continueId)?.focus();
+  }, [done, continueId]);
 
   const total = Number(hours || 0) * 60 + Number(minutes || 0);
   const invalid =
@@ -43,6 +51,7 @@ export function CompleteEventModal({ event, open, onClose }: CompleteEventModalP
     setError(null);
     setHours("");
     setMinutes("");
+    setDone(null);
   }, [open, event.id]);
 
   async function handleConfirm() {
@@ -50,14 +59,39 @@ export function CompleteEventModal({ event, open, onClose }: CompleteEventModalP
     setSaving(true);
     setError(null);
     try {
-      await completeEvent(event.id, total);
-      onClose();
-      toast.success(`Tarefa “${event.title}” marcada como concluída.`);
+      const achievement = await completeEvent(event.id, total);
+      setDone({ achievement, spent: total });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Não foi possível concluir a tarefa.");
     } finally {
       setSaving(false);
     }
+  }
+
+  if (done) {
+    const scheduled = Math.round(
+      (new Date(event.end).getTime() - new Date(event.start).getTime()) / 60000,
+    );
+    return (
+      <Modal
+        open={open}
+        onClose={onClose}
+        title={celebrationTitle(done.achievement)}
+        description={`“${event.title}” marcada como concluída.`}
+        footer={
+          <Button id={continueId} onClick={onClose}>
+            Continuar
+          </Button>
+        }
+      >
+        <TaskCelebration
+          achievement={done.achievement}
+          spentMinutes={done.spent}
+          scheduledMinutes={scheduled}
+          seed={event.id}
+        />
+      </Modal>
+    );
   }
 
   return (

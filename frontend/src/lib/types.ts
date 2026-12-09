@@ -52,6 +52,14 @@ export interface CalendarEvent {
   spentMinutes?: number;
 }
 
+/** What the congratulations screen shows after a plan step is marked as done. */
+export interface TaskAchievement {
+  /** Story points the network estimated for this step, when known. */
+  storyPoints: number | null;
+  /** Sessions (calendar events) of the same project already done, when the step belongs to a project. */
+  progress: { done: number; total: number } | null;
+}
+
 export type CalendarEventInput = Pick<
   CalendarEvent,
   "title" | "description" | "start" | "end" | "location"
