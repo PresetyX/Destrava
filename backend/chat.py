@@ -261,7 +261,9 @@ def _linhas_da_resposta(resposta: dict) -> Iterator[str]:
         resposta = {**resposta, "mensagem": MENSAGEM_NAO_ENTENDI}
 
     mensagem = str(resposta.get("mensagem") or "Não consegui responder agora.")
-    if resposta.get("status") in ("erro", "esclarecimento"):
+    # Com botões de resposta rápida (escopo de evento recorrente), o pedido
+    # continua pelo botão: não faz sentido mandar um novo pedido completo.
+    if resposta.get("status") in ("erro", "esclarecimento") and not resposta.get("quick_replies"):
         mensagem = com_pedido_novo(mensagem, resposta.get("pedido") or resposta.get("acao"))
     pede_confirmacao = resposta.get("status") == "confirmacao"
     formulario = resposta.get("formulario") if pede_confirmacao else None
@@ -352,10 +354,15 @@ def texto_do_cartao(formulario: dict) -> str:
         )
     elif acao == "editar":
         titulo = (formulario.get("evento") or {}).get("titulo")
+        escopo = {
+            "ocorrencia": "somente esta ocorrência de ",
+            "todas": "todas as ocorrências da série de ",
+            "esta_e_seguintes": "esta ocorrência e as seguintes de ",
+        }.get(formulario.get("escopo_edicao"), "")
         if formulario.get("inicio"):
-            texto = f"Vou editar **{titulo}**. Confira o novo dia e horário abaixo e confirme."
+            texto = f"Vou editar {escopo}**{titulo}**. Confira o novo dia e horário abaixo e confirme."
         else:
-            texto = f"Vou editar **{titulo}**. Confira as mudanças abaixo e confirme."
+            texto = f"Vou editar {escopo}**{titulo}**. Confira as mudanças abaixo e confirme."
     else:
         titulo = (formulario.get("evento") or {}).get("titulo")
         escopos = {

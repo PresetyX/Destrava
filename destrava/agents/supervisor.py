@@ -76,7 +76,16 @@ def _formatar_horarios(resposta: dict) -> str:
     return "\n".join(linhas)
 
 
-def _formatar_eventos(resposta: dict) -> tuple[str, list[dict]]:
+def _formatar_eventos(
+    resposta: dict, fixos: list[dict] | None = None
+) -> tuple[str, list[dict]]:
+    """Eventos do Google e, junto, os horários fixos do Destrava no período.
+
+    Os horários fixos (aula, trabalho...) não estão no Google Agenda: entram na
+    lista marcados como "horário fixo", em ordem de início com os eventos.
+    Returns: (mensagem, eventos do Google).
+    """
+    fixos = fixos or []
     dados = resposta.get("dados")
     ocupados = dados.get("ocupados") if isinstance(dados, dict) else None
     if not isinstance(ocupados, list):
@@ -86,14 +95,21 @@ def _formatar_eventos(resposta: dict) -> tuple[str, list[dict]]:
         evento for evento in ocupados
         if isinstance(evento, dict) and evento.get("tipo") in ("evento", "dia_inteiro")
     ]
-    if not eventos:
+    if not eventos and not fixos:
         return "Não encontrei eventos marcados no período consultado.", []
 
-    linhas = ["Seus eventos marcados no período:"]
-    for evento in eventos:
-        inicio = datetime.fromisoformat(evento["inicio"])
-        fim = datetime.fromisoformat(evento["fim"])
+    linhas = ["Seus eventos marcados no período:" if eventos
+              else "Não há eventos no Google Agenda nesse período, mas você tem horários fixos:"]
+    itens = sorted(
+        eventos + fixos,
+        key=lambda item: datetime.fromisoformat(item["inicio"]).astimezone(config.FUSO),
+    )
+    for evento in itens:
+        inicio = datetime.fromisoformat(evento["inicio"]).astimezone(config.FUSO)
+        fim = datetime.fromisoformat(evento["fim"]).astimezone(config.FUSO)
         titulo = evento.get("titulo") or "Evento sem título"
+        if evento.get("fixo"):
+            titulo = f"{titulo} (horário fixo)"
         if evento.get("tipo") == "dia_inteiro":
             horario = "dia inteiro"
         elif inicio.date() == fim.date():
@@ -204,6 +220,54 @@ def _interpretar_escopo_exclusao(pedido: str) -> str | None:
     ):
         return "ocorrencia"
     return _normalizar_escopo_exclusao(pedido)
+
+
+OPCOES_DE_ESCOPO = ["Só esta ocorrência", "Todas as ocorrências", "Esta e as seguintes"]
+_TEXTO_DO_ESCOPO = {
+    "ocorrencia": "somente esta ocorrência",
+    "todas": "todas as ocorrências da série",
+    "esta_e_seguintes": "esta ocorrência e as seguintes",
+}
+
+
+def _pergunta_de_escopo(acao: str, titulo: str | None = None, lote: bool = False) -> dict:
+    """Botões de escopo de um evento recorrente: os mesmos na edição e na exclusão."""
+    verbo = "editar" if acao == "editar" else "excluir"
+    if lote:
+        mensagem = (f"Encontrei eventos recorrentes no lote. Quais ocorrências deseja {verbo}?")
+    else:
+        mensagem = (f"'{titulo}' faz parte de uma série recorrente. "
+                    f"Quais ocorrências você quer {verbo}?")
+    return {"status": "esclarecimento", "acao": "esclarecer",
+            "mensagem": mensagem, "quick_replies": list(OPCOES_DE_ESCOPO)}
+
+
+def _aplicar_escopo_edicao(entrada: dict, evento: dict, escopo: str) -> str | None:
+    """Ajusta a entrada do Editar ao escopo escolhido. Returns: mensagem de erro ou None.
+
+    ocorrencia: o ID da ocorrência. todas / esta_e_seguintes: o ID da série,
+    com o início e o fim da ocorrência escolhida (para deslocar a série) e, em
+    esta_e_seguintes, o início original (onde a série antiga termina).
+    """
+    entrada["escopo"] = escopo
+    if escopo == "ocorrencia":
+        if "recurrence" in entrada:
+            return ("A recorrência vale para a série: escolha 'Todas as ocorrências' "
+                    "ou 'Esta e as seguintes' para mudar a regra.")
+        return None
+    serie = evento.get("recurring_event_id")
+    if not isinstance(serie, str) or not serie:
+        return "Não consegui identificar a série recorrente. Nenhuma alteração foi feita."
+    entrada["id"] = serie
+    entrada["inicio_ocorrencia"] = evento["inicio"]
+    entrada["fim_ocorrencia"] = evento["fim"]
+    if escopo == "esta_e_seguintes":
+        original = evento.get("original_start_time")
+        if not isinstance(original, str) or not original:
+            return ("Não consegui identificar o início original desta ocorrência. "
+                    "Nenhuma alteração foi feita.")
+        entrada["inicio_original"] = original
+    return None
 
 
 def _remover_escopo_da_pergunta_de_exclusao(mensagem: str) -> str:
@@ -920,6 +984,8 @@ def _cartao_da_operacao(operacao: dict) -> dict:
                 cartao["resumo_recurrence"] = (
                     resumo if resumo and not erro else "; ".join(recurrence)
                 )
+        if operacao["entrada"].get("escopo"):
+            cartao["escopo_edicao"] = operacao["entrada"]["escopo"]
     elif operacao["acao"] == "excluir":
         cartao["escopo_exclusao"] = operacao["entrada"].get("escopo")
     return cartao
@@ -2457,9 +2523,16 @@ class AgenteSupervisor:
             return {"status": "erro", "acao": "visualizar", "mensagem": f"Não foi possível consultar a agenda: {mensagem}"}
         try:
             if tipo == "eventos":
-                mensagem, eventos = _formatar_eventos(resposta)
+                comeco, termino = (
+                    momento if momento.tzinfo else momento.replace(tzinfo=config.FUSO)
+                    for momento in (datetime.fromisoformat(entrada["inicio"]),
+                                    datetime.fromisoformat(entrada["fim"]))
+                )
+                fixos = horarios_fixos.sobrepostos(comeco, termino)
+                mensagem, eventos = _formatar_eventos(resposta, fixos)
                 return {"status": "sucesso", "acao": "visualizar",
-                        "mensagem": mensagem, "dados": {"eventos": eventos}}
+                        "mensagem": mensagem,
+                        "dados": {"eventos": eventos, "horarios_fixos": fixos}}
             if tipo == "conflitos":
                 mensagem, conflitos = _formatar_conflitos(resposta)
                 return {"status": "sucesso", "acao": "visualizar",
@@ -2614,8 +2687,9 @@ class AgenteSupervisor:
         self, acao: str, dados: dict, pedido: str
     ) -> dict:
         itens = dados.get("eventos")
+        chave_escopo = "escopo_edicao" if acao == "editar" else "escopo_exclusao"
         if (
-            set(dados) - {"eventos", "escopo_exclusao"}
+            set(dados) - {"eventos", chave_escopo}
             or not isinstance(itens, list)
             or not itens
         ):
@@ -2628,7 +2702,7 @@ class AgenteSupervisor:
         escopo_comum = (
             _interpretar_escopo_exclusao(pedido)
             if pedido
-            else _normalizar_escopo_exclusao(dados.get("escopo_exclusao"))
+            else _normalizar_escopo_exclusao(dados.get(chave_escopo))
         )
         operacoes: list[dict] = []
         alvos_recorrentes_sem_escopo = False
@@ -2646,8 +2720,7 @@ class AgenteSupervisor:
             opcionais = {"hora_evento"}
             if acao == "editar":
                 obrigatorios.add("alteracoes")
-            else:
-                opcionais.add("escopo_exclusao")
+            opcionais.add(chave_escopo)
             if not obrigatorios.issubset(item) or set(item) - obrigatorios - opcionais:
                 return {
                     "status": "esclarecimento",
@@ -2707,6 +2780,25 @@ class AgenteSupervisor:
                         "mensagem": "O mesmo evento foi selecionado mais de uma vez. Revise a lista.",
                     }
                 ids_edicao.add(evento["id"])
+                if evento.get("recurring_event_id"):
+                    escopo = escopo_comum
+                    if not pedido and escopo is None:
+                        escopo = _normalizar_escopo_exclusao(item.get(chave_escopo))
+                    if escopo is None:
+                        alvos_recorrentes_sem_escopo = True
+                        operacoes.append({"evento": evento, "dados": item})
+                        continue
+                    erro_escopo = _aplicar_escopo_edicao(entrada, evento, escopo)
+                    if erro_escopo:
+                        return {"status": "esclarecimento", "acao": "esclarecer",
+                                "mensagem": erro_escopo}
+                    if escopo != "ocorrencia" and entrada["id"] in ids_edicao:
+                        return {
+                            "status": "esclarecimento",
+                            "acao": "esclarecer",
+                            "mensagem": "A mesma série foi selecionada mais de uma vez. Revise a lista.",
+                        }
+                    ids_edicao.add(entrada["id"])
             else:
                 recorrente = bool(evento.get("recurring_event_id"))
                 escopo = escopo_comum
@@ -2751,20 +2843,8 @@ class AgenteSupervisor:
             operacoes.append(operacao)
 
         if alvos_recorrentes_sem_escopo:
-            self.exclusao_recorrente_pendente = {"eventos": itens}
-            return {
-                "status": "esclarecimento",
-                "acao": "esclarecer",
-                "mensagem": (
-                    "Encontrei eventos recorrentes no lote. Qual escopo de exclusão "
-                    "deseja aplicar a eles?"
-                ),
-                "quick_replies": [
-                    "Só esta ocorrência",
-                    "Todas as ocorrências",
-                    "Esta e as seguintes",
-                ],
-            }
+            self.exclusao_recorrente_pendente = {"acao": acao, "eventos": itens}
+            return _pergunta_de_escopo(acao, lote=True)
 
         self.lote_pendente = {
             "acao": acao,
@@ -2787,6 +2867,7 @@ class AgenteSupervisor:
         dados_opcionais = {"hora_evento"}
         if acao == "editar":
             dados_esperados.add("alteracoes")
+            dados_opcionais.add("escopo_edicao")
         elif acao == "excluir":
             dados_opcionais.add("escopo_exclusao")
         if acao == "editar" and isinstance(dados, dict):
@@ -2808,6 +2889,10 @@ class AgenteSupervisor:
             if not alteracoes:
                 return {"status": "esclarecimento", "acao": "esclarecer",
                         "mensagem": "Diga quais informações do evento deseja alterar."}
+            # "Mude todas as aulas de quarta..." já diz o escopo: sem botões depois.
+            escopo_no_texto = _interpretar_escopo_exclusao(pedido) if pedido else None
+            if escopo_no_texto:
+                dados = {**dados, "escopo_edicao": escopo_no_texto}
         elif acao == "excluir" and isinstance(dados, dict):
             if not dados_esperados.issubset(dados) or set(dados) - dados_esperados - dados_opcionais:
                 return {"status": "esclarecimento", "acao": "esclarecer",
@@ -2875,28 +2960,42 @@ class AgenteSupervisor:
         if not evento or not isinstance(evento.get("id"), str) or not evento["id"]:
             return {"status": "erro", "acao": acao,
                     "mensagem": "O evento localizado não tem um ID válido. Nenhuma alteração foi feita."}
+        chave = "escopo_edicao" if acao == "editar" else "escopo_exclusao"
+        return self._propor_para_evento(
+            acao, evento, alteracoes, _normalizar_escopo_exclusao(dados.get(chave))
+        )
 
-        escopo = None
-        if acao == "excluir":
-            escopo = _normalizar_escopo_exclusao(dados.get("escopo_exclusao"))
-            recorrente = bool(evento.get("recurring_event_id"))
-            if recorrente and escopo is None:
-                self.exclusao_recorrente_pendente = {"evento": evento}
-                return {
-                    "status": "esclarecimento",
-                    "acao": "esclarecer",
-                    "mensagem": "Esse evento faz parte de uma série recorrente. O que você quer excluir?",
-                    "quick_replies": [
-                        "Só esta ocorrência",
-                        "Todas as ocorrências",
-                        "Esta e as seguintes",
-                    ],
-                }
-            if not recorrente:
-                escopo = "ocorrencia"
+    def _propor_para_evento(
+        self, acao: str, evento: dict, alteracoes: dict | None, escopo: str | None
+    ) -> dict:
+        """Evento já localizado: pede o escopo (se recorrente) e deixa aguardando confirmação.
+
+        Edição e exclusão de evento recorrente usam os mesmos três escopos
+        (botões "Só esta ocorrência", "Todas as ocorrências", "Esta e as seguintes").
+        """
+        recorrente = bool(evento.get("recurring_event_id"))
+        if recorrente and escopo is None:
+            self.exclusao_recorrente_pendente = {
+                "acao": acao, "evento": evento, "alteracoes": alteracoes,
+            }
+            return _pergunta_de_escopo(acao, evento.get("titulo"))
+        if acao == "excluir" and not recorrente:
+            escopo = "ocorrencia"
 
         id_exclusao = evento["id"]
         entrada = {"id": id_exclusao, **(alteracoes or {})}
+        if acao == "editar" and recorrente:
+            erro_escopo = _aplicar_escopo_edicao(entrada, evento, escopo)
+            if erro_escopo:
+                if escopo == "ocorrencia" and "recurrence" in entrada:
+                    # Mudar a regra só faz sentido na série: pergunta de novo.
+                    self.exclusao_recorrente_pendente = {
+                        "acao": acao, "evento": evento, "alteracoes": alteracoes,
+                    }
+                    return {"status": "esclarecimento", "acao": "esclarecer",
+                            "mensagem": erro_escopo,
+                            "quick_replies": OPCOES_DE_ESCOPO[1:]}
+                return {"status": "erro", "acao": acao, "mensagem": erro_escopo}
         if acao == "excluir":
             recorrente = bool(evento.get("recurring_event_id"))
             if recorrente:
@@ -2966,8 +3065,11 @@ class AgenteSupervisor:
                     momento = datetime.fromisoformat(valor)
                     exibido = momento.strftime("%d/%m/%Y às %H:%M")
                 descricao.append(f"{rotulos[campo]}: {exibido or '(vazio)'}")
+            alvo = ""
+            if entrada.get("escopo"):
+                alvo = f" ({_TEXTO_DO_ESCOPO[entrada['escopo']]})"
             mensagem = (
-                f"Confirma a edição de '{evento['titulo']}' em {quando}? "
+                f"Confirma a edição de '{evento['titulo']}'{alvo} em {quando}? "
                 f"Alterações: {'; '.join(descricao)}. Responda 'sim' ou 'não'."
             )
             if self.operacao_pendente["sobreposicoes"]:
@@ -3021,7 +3123,8 @@ class AgenteSupervisor:
                 return self._repetir_operacao(operacao, str(erro))
             if (entrada["inicio"], entrada["fim"]) != (operacao["entrada"].get("inicio"), operacao["entrada"].get("fim")):
                 # Novo horário: avisa as sobreposições dele antes de salvar.
-                conflitos = self.sobreposicoes(entrada["inicio"], entrada["fim"], ignorar_id=entrada["id"])
+                conflitos = self.sobreposicoes(entrada["inicio"], entrada["fim"],
+                                               ignorar_id=operacao["evento"]["id"])
                 operacao = {**operacao, "entrada": entrada, "sobreposicoes": conflitos or []}
                 self.operacao_pendente = operacao
                 if conflitos:
@@ -3050,8 +3153,14 @@ class AgenteSupervisor:
             if not isinstance(evento, dict):
                 return {"status": "erro", "acao": acao,
                         "mensagem": "A edição foi confirmada, mas os dados do evento não foram devolvidos. Confira sua agenda."}
+            mensagem_edicao = {
+                "todas": f"Todas as ocorrências de '{evento.get('titulo', 'sem título')}' foram atualizadas!",
+                "esta_e_seguintes": (f"'{evento.get('titulo', 'sem título')}' foi atualizado a partir "
+                                     "desta ocorrência!"),
+            }.get(operacao["entrada"].get("escopo"),
+                  f"Evento '{evento.get('titulo', 'sem título')}' atualizado com sucesso!")
             return {"status": "sucesso", "acao": acao,
-                    "mensagem": f"Evento '{evento.get('titulo', 'sem título')}' atualizado com sucesso!",
+                    "mensagem": mensagem_edicao,
                     "dados": {"evento": evento}}
 
         evento = operacao["evento"]
@@ -3128,38 +3237,29 @@ class AgenteSupervisor:
                     "mensagem": "Responda 'sim' para confirmar ou 'não' para cancelar a operação."}
 
         if self.exclusao_recorrente_pendente is not None:
+            pendencia = self.exclusao_recorrente_pendente
+            acao_pendente = pendencia.get("acao", "excluir")
             escopo = _normalizar_escopo_exclusao(
                 _interpretar_escopo_exclusao(pedido) or pedido
             )
             if escopo is None:
+                verbo = "editar" if acao_pendente == "editar" else "excluir"
                 return {
                     "status": "esclarecimento",
                     "acao": "esclarecer",
-                    "mensagem": "Escolha uma opção para definir quais ocorrências excluir.",
-                    "quick_replies": [
-                        "Só esta ocorrência",
-                        "Todas as ocorrências",
-                        "Esta e as seguintes",
-                    ],
+                    "mensagem": f"Escolha uma opção para definir quais ocorrências {verbo}.",
+                    "quick_replies": list(OPCOES_DE_ESCOPO),
                 }
-            pendencia = self.exclusao_recorrente_pendente
             self.exclusao_recorrente_pendente = None
-            if isinstance(pendencia, dict) and isinstance(pendencia.get("eventos"), list):
+            if isinstance(pendencia.get("eventos"), list):
+                chave = "escopo_edicao" if acao_pendente == "editar" else "escopo_exclusao"
                 return self._preparar_operacao_evento(
-                    "excluir",
-                    {
-                        "eventos": pendencia["eventos"],
-                        "escopo_exclusao": escopo,
-                    },
+                    acao_pendente, {"eventos": pendencia["eventos"], chave: escopo},
                 )
-            evento = pendencia["evento"]
-            dados = {
-                "titulo_evento": evento["titulo"],
-                "data_evento": str(evento["inicio"])[:10],
-                "hora_evento": str(evento["inicio"])[11:16],
-                "escopo_exclusao": escopo,
-            }
-            return self._preparar_operacao_evento("excluir", dados)
+            # O evento já foi encontrado: segue direto para a confirmação.
+            return self._propor_para_evento(
+                acao_pendente, pendencia["evento"], pendencia.get("alteracoes"), escopo
+            )
 
         # A única mensagem contextual é 'sim'/'não' para um evento já confirmado na prévia.
         # No chat web a resposta vem dos botões (POST /chat/confirmar); o texto

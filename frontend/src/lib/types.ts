@@ -230,6 +230,8 @@ export type ConfirmationForm =
       resumo_recurrence?: string;
       /** Editable recurrence controls for daily, weekly, or monthly events. */
       recurrence_config?: RecurrenceConfirmationConfig;
+      /** Recurring event: which occurrences change (same options as deleting). */
+      escopo_edicao?: "ocorrencia" | "todas" | "esta_e_seguintes";
       aviso?: string | null;
     }
   | {

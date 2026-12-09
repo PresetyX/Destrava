@@ -241,6 +241,16 @@ def atualizar_evento(
     )
 
 
+def inserir_evento(
+    servico: Resource,
+    corpo: dict[str, Any],
+    *,
+    id_calendario: str = "primary",
+) -> dict[str, Any]:
+    """Cria um evento a partir do corpo bruto da API do Google e o devolve."""
+    return servico.events().insert(calendarId=id_calendario, body=corpo).execute()
+
+
 def excluir_evento(
     servico: Resource,
     id_evento: str,

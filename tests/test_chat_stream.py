@@ -486,3 +486,24 @@ def test_reiniciar_esquece_as_confirmacoes_pendentes():
     resposta = _cliente(supervisor).post("/chat/reiniciar")
     assert resposta.status_code == 204
     assert supervisor.evento_pendente is None and supervisor.cronograma_pendente is None
+
+
+def test_texto_do_cartao_de_edicao_diz_o_escopo():
+    from backend.chat import texto_do_cartao
+
+    texto = texto_do_cartao({"acao": "editar", "evento": {"titulo": "Aula"}, "escopo_edicao": "todas"})
+
+    assert texto.startswith("Vou editar todas as ocorrências da série de **Aula**")
+
+
+def test_pergunta_de_escopo_com_botoes_nao_pede_novo_pedido():
+    linhas = _conversar(
+        _cliente(SupervisorFalso({
+            "status": "esclarecimento", "acao": "esclarecer",
+            "mensagem": "'Inglês' faz parte de uma série recorrente. Quais ocorrências você quer editar?",
+            "quick_replies": ["Só esta ocorrência", "Todas as ocorrências", "Esta e as seguintes"],
+        })),
+        ("usuario", "Mude o inglês de quinta"),
+    )
+
+    assert "novo pedido" not in _texto(linhas)

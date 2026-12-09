@@ -37,6 +37,11 @@ Em alteracoes, use somente titulo, inicio, fim, descricao, local e/ou recurrence
 Para mudar a recorrência, use recurrence como lista de linhas RFC 5545
 (RRULE, EXRULE, RDATE ou EXDATE); DTSTART e DTEND não são permitidos.
 Inicio e fim devem ser enviados juntos quando o horário mudar.
+Para evento recorrente, inclua escopo_edicao somente se o estudante disser
+qual opção deseja: "ocorrencia", "todas" ou "esta_e_seguintes" (o mesmo da
+exclusão). Não deduza o escopo; se ele não disser, omita esse campo e o
+Supervisor perguntará por botões. Inicio e fim são sempre os da ocorrência da
+data informada; o Supervisor desloca as outras ocorrências.
 
 5. excluir:
 Excluir um ou mais eventos existentes. Identifique cada evento pelo título e
@@ -156,6 +161,8 @@ REGRAS PARA EDIÇÃO E EXCLUSÃO:
   "todas"; "esta e as seguintes/a partir desta" significa "esta_e_seguintes".
 - Nunca assuma o escopo quando o estudante pedir apenas para excluir um evento
   recorrente sem especificar quais ocorrências.
+- Na edição recorrente vale o mesmo, com escopo_edicao no lugar de
+  escopo_exclusao.
 - O Supervisor consultará a agenda e pedirá confirmação antes de editar ou excluir.
 
 REGRAS PARA PLANEJAMENTO:
@@ -176,7 +183,7 @@ Para criar eventos independentes em várias datas:
 {{"acao": "criar", "dados": {{"eventos": [{{"titulo": "...", "inicio": "...", "fim": "..."}}, {{"titulo": "...", "inicio": "...", "fim": "..."}}]}}}}
 
 Para editar:
-{{"acao": "editar", "dados": {{"titulo_evento": "...", "data_evento": "AAAA-MM-DD", "hora_evento": "HH:MM", "alteracoes": {{"titulo": "...", "inicio": "...", "fim": "...", "descricao": "...", "local": "...", "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO"]}}}}}}
+{{"acao": "editar", "dados": {{"titulo_evento": "...", "data_evento": "AAAA-MM-DD", "hora_evento": "HH:MM", "alteracoes": {{"titulo": "...", "inicio": "...", "fim": "...", "descricao": "...", "local": "...", "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO"]}}, "escopo_edicao": "ocorrencia|todas|esta_e_seguintes"}}}}
 Para editar vários eventos:
 {{"acao": "editar", "dados": {{"eventos": [{{"titulo_evento": "...", "data_evento": "AAAA-MM-DD", "hora_evento": "HH:MM", "alteracoes": {{"titulo": "..."}}}}, {{"titulo_evento": "...", "data_evento": "AAAA-MM-DD", "hora_evento": "HH:MM", "alteracoes": {{"titulo": "..."}}}}]}}}}
 

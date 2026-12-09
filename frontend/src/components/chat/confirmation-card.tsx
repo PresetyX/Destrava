@@ -490,6 +490,11 @@ function PeriodConfirmationCard({ card, active, onAnswer }: CardProps<PeriodCard
             Alteração da recorrência: <span className="text-slate-200">{recurrenceText}</span>
           </p>
         )}
+        {card.acao === "editar" && card.escopo_edicao && (
+          <p className="text-slate-400">
+            Escopo: <span className="text-slate-200">{RECURRENCE_SCOPES[card.escopo_edicao]}</span>
+          </p>
+        )}
         {card.acao === "excluir" && card.escopo_exclusao && (
           <p className="text-slate-400">
             Escopo: <span className="text-slate-200">{RECURRENCE_SCOPES[card.escopo_exclusao]}</span>

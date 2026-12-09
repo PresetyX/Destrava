@@ -1693,3 +1693,161 @@ def test_cronograma_sim_cria_sem_llm():
     r = sup.executar("sim")
     assert r["acao"] == "planejar" and sup.cronograma_pendente is None
     llm.assert_not_called()
+
+
+def test_visualizar_eventos_inclui_os_horarios_fixos_do_destrava(monkeypatch):
+    evento = evento_teste()
+    inicio = datetime.fromisoformat(evento["inicio"]).replace(hour=0, minute=0)
+    fim = inicio + timedelta(days=1)
+    monkeypatch.setattr(config, "HORARIOS_FIXOS", [
+        {"nome": "Aula", "dias": [inicio.weekday()], "inicio": "19:00", "fim": "22:30"},
+        {"nome": "Outro dia", "dias": [(inicio.weekday() + 3) % 7], "inicio": "08:00", "fim": "09:00"},
+    ])
+    visualizador = MagicMock()
+    visualizador.executar_json.return_value = {
+        "status": "sucesso",
+        "dados": {"livres": [], "total_minutos_livres": 0, "ocupados": [
+            {"id": "e1", "titulo": "Reunião", "inicio": evento["inicio"],
+             "fim": evento["fim"], "tipo": "evento"},
+        ]},
+    }
+    supervisor = AgenteSupervisor(
+        visualizador=visualizador,
+        consultar_llm=simular_llm(
+            "visualizar",
+            {"inicio": inicio.isoformat(), "fim": fim.isoformat(), "tipo": "eventos"},
+        ),
+    )
+
+    resposta = supervisor.executar("O que tenho agendado amanhã?")
+
+    linhas = resposta["mensagem"].splitlines()
+    assert any("Reunião" in linha for linha in linhas)
+    assert f"- Aula (horário fixo): {inicio:%d/%m/%Y}, das 19:00 às 22:30" in linhas
+    assert "Outro dia" not in resposta["mensagem"]
+    assert [e["id"] for e in resposta["dados"]["eventos"]] == ["e1"]
+    assert resposta["dados"]["horarios_fixos"][0]["titulo"] == "Aula"
+
+
+def test_visualizar_so_com_horario_fixo_nao_diz_que_esta_vazio(monkeypatch):
+    inicio = datetime.combine(date.today() + timedelta(days=1), time(0), tzinfo=config.FUSO)
+    monkeypatch.setattr(config, "HORARIOS_FIXOS", [
+        {"nome": "Trabalho", "dias": [inicio.weekday()], "inicio": "08:00", "fim": "12:00"},
+    ])
+    visualizador = MagicMock()
+    visualizador.executar_json.return_value = {
+        "status": "sucesso",
+        "dados": {"livres": [], "total_minutos_livres": 0, "ocupados": []},
+    }
+    supervisor = AgenteSupervisor(
+        visualizador=visualizador,
+        consultar_llm=simular_llm(
+            "visualizar",
+            {"inicio": inicio.isoformat(), "fim": (inicio + timedelta(days=1)).isoformat(),
+             "tipo": "eventos"},
+        ),
+    )
+
+    resposta = supervisor.executar("O que tenho amanhã?")
+
+    assert "Não encontrei" not in resposta["mensagem"]
+    assert "Trabalho (horário fixo)" in resposta["mensagem"]
+
+
+def _ocorrencia_recorrente():
+    evento = evento_teste()
+    return {
+        "id": "evt-instancia",
+        "titulo": evento["titulo"],
+        "inicio": evento["inicio"],
+        "fim": evento["fim"],
+        "tipo": "evento",
+        "recurring_event_id": "evt-serie",
+        "original_start_time": evento["inicio"],
+    }
+
+
+@pytest.mark.parametrize(
+    "botao, esperado",
+    [
+        ("Só esta ocorrência", {"id": "evt-instancia", "escopo": "ocorrencia"}),
+        ("Todas as ocorrências", {"id": "evt-serie", "escopo": "todas"}),
+        ("Esta e as seguintes", {"id": "evt-serie", "escopo": "esta_e_seguintes"}),
+    ],
+)
+def test_edicao_recorrente_pergunta_o_mesmo_escopo_da_exclusao(botao, esperado):
+    ocorrencia = _ocorrencia_recorrente()
+    novo_inicio = datetime.fromisoformat(ocorrencia["inicio"]) + timedelta(hours=4)
+    alteracoes = {"inicio": novo_inicio.isoformat(),
+                  "fim": (novo_inicio + timedelta(hours=1)).isoformat()}
+    editor = MagicMock()
+    editor.executar_json.return_value = {
+        "status": "sucesso", "dados": {"evento": {"id": esperado["id"], "titulo": "Reunião"}},
+    }
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos([ocorrencia]),
+        editor=editor,
+        consultar_llm=simular_llm("editar", {
+            "titulo_evento": "Reunião", "data_evento": ocorrencia["inicio"][:10],
+            "alteracoes": alteracoes,
+        }),
+    )
+
+    pergunta = supervisor.executar("Mude a reunião de amanhã para as 14h")
+    assert pergunta["status"] == "esclarecimento"
+    assert pergunta["quick_replies"] == ["Só esta ocorrência", "Todas as ocorrências", "Esta e as seguintes"]
+    assert "editar" in pergunta["mensagem"]
+    editor.executar_json.assert_not_called()
+
+    confirmacao = supervisor.executar(botao)
+    assert confirmacao["status"] == "confirmacao"
+    assert confirmacao["formulario"]["escopo_edicao"] == esperado["escopo"]
+
+    resposta = supervisor.executar("sim")
+    assert resposta["status"] == "sucesso"
+    entrada = editor.executar_json.call_args.args[0]
+    assert {"id": entrada["id"], "escopo": entrada["escopo"]} == esperado
+    assert datetime.fromisoformat(entrada["inicio"]) == novo_inicio
+    if esperado["escopo"] != "ocorrencia":
+        assert datetime.fromisoformat(entrada["inicio_ocorrencia"]) == datetime.fromisoformat(ocorrencia["inicio"])
+    if esperado["escopo"] == "esta_e_seguintes":
+        assert entrada["inicio_original"] == ocorrencia["original_start_time"]
+
+
+def test_edicao_recorrente_com_escopo_no_texto_nao_pergunta():
+    ocorrencia = _ocorrencia_recorrente()
+    editor = MagicMock()
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos([ocorrencia]),
+        editor=editor,
+        consultar_llm=simular_llm("editar", {
+            "titulo_evento": "Reunião", "data_evento": ocorrencia["inicio"][:10],
+            "alteracoes": {"titulo": "Daily"},
+        }),
+    )
+
+    resposta = supervisor.executar("Renomeie todas as ocorrências da reunião para Daily")
+
+    assert resposta["status"] == "confirmacao"
+    assert resposta["formulario"]["escopo_edicao"] == "todas"
+
+
+def test_mudar_a_regra_so_desta_ocorrencia_pede_escopo_da_serie():
+    ocorrencia = _ocorrencia_recorrente()
+    supervisor = AgenteSupervisor(
+        visualizador=simular_eventos([ocorrencia]),
+        editor=MagicMock(),
+        consultar_llm=simular_llm("editar", {
+            "titulo_evento": "Reunião", "data_evento": ocorrencia["inicio"][:10],
+            "alteracoes": {"recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=FR"]},
+        }),
+    )
+
+    supervisor.executar("Mude a reunião para toda sexta")
+    resposta = supervisor.executar("Só esta ocorrência")
+
+    assert resposta["status"] == "esclarecimento"
+    assert resposta["quick_replies"] == ["Todas as ocorrências", "Esta e as seguintes"]
+    confirmacao = supervisor.executar("Todas as ocorrências")
+    assert confirmacao["status"] == "confirmacao"
+    assert confirmacao["formulario"]["escopo_edicao"] == "todas"
