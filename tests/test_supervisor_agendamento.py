@@ -104,3 +104,26 @@ def test_erro_apos_um_evento_informa_criacao_parcial():
     assert len(resposta["dados"]["eventos_criados"]) == 1
 
 
+
+
+def test_todas_as_sessoes_do_plano_levam_o_mesmo_projeto():
+    supervisor, criador = montar_supervisor()
+    supervisor.preparar_agendamento("2026-12-20")
+
+    resposta = supervisor.confirmar_agendamento(True)
+
+    projeto_id = resposta["dados"]["projeto_id"]
+    assert projeto_id
+    enviados = [chamada.args[0]["projeto_id"] for chamada in criador.executar_json.call_args_list]
+    assert enviados == [projeto_id] * 3
+    assert {evento["projeto_id"] for evento in resposta["dados"]["eventos_criados"]} == {projeto_id}
+
+
+def test_cada_plano_agendado_tem_projeto_proprio():
+    primeiro, _ = montar_supervisor()
+    primeiro.preparar_agendamento("2026-12-20")
+    segundo, _ = montar_supervisor()
+    segundo.preparar_agendamento("2026-12-20")
+
+    assert (primeiro.confirmar_agendamento(True)["dados"]["projeto_id"]
+            != segundo.confirmar_agendamento(True)["dados"]["projeto_id"])

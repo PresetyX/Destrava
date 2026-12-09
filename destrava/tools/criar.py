@@ -61,7 +61,7 @@ def validar_dados_evento(dados: dict) -> dict:
         "inicio": pedido.inicio.isoformat(),
         "fim": pedido.fim.isoformat(),
     }
-    for campo in ("descricao", "local", "meta", "recurrence"):
+    for campo in ("descricao", "local", "meta", "recurrence", "projeto_id"):
         valor = getattr(pedido, campo)
         if valor:
             resultado[campo] = valor
@@ -109,8 +109,11 @@ def criar_evento_google(dados: dict, servico) -> dict:
         corpo["location"] = evento["local"]
     if evento.get("recurrence"):
         corpo["recurrence"] = evento["recurrence"]
-    if evento.get("meta"):
-        corpo["extendedProperties"] = {"private": {"meta": evento["meta"]}}
+    # O Google guarda estes campos no próprio evento: quem o lê depois sabe a
+    # que plano e a que projeto ele pertence, mesmo sem o banco local.
+    privado = {campo: evento[campo] for campo in ("meta", "projeto_id") if evento.get(campo)}
+    if privado:
+        corpo["extendedProperties"] = {"private": privado}
 
     resultado = servico.events().insert(
         calendarId="primary",
@@ -198,7 +201,7 @@ class AgenteCriar:
         # 3. MEIO: cria o evento no Google Calendar.
         opcionais = {
             campo: getattr(pedido, campo)
-            for campo in ("descricao", "local", "meta", "recurrence")
+            for campo in ("descricao", "local", "meta", "recurrence", "projeto_id")
             if getattr(pedido, campo)
         }
         try:

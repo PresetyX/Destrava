@@ -1931,3 +1931,106 @@ def test_mudar_a_regra_so_desta_ocorrencia_pede_escopo_da_serie():
     confirmacao = supervisor.executar("Todas as ocorrências")
     assert confirmacao["status"] == "confirmacao"
     assert confirmacao["formulario"]["escopo_edicao"] == "todas"
+
+
+def _plantoes(dias_com_evento, dias_pedidos):
+    eventos_agenda = [
+        {
+            "id": f"plantao-{dia:%d}",
+            "titulo": "Plantão",
+            "inicio": datetime.combine(dia, time(10), tzinfo=config.FUSO).isoformat(),
+            "fim": datetime.combine(dia, time(11), tzinfo=config.FUSO).isoformat(),
+            "tipo": "evento",
+        }
+        for dia in dias_com_evento
+    ]
+    pedido = {"eventos": [
+        {"titulo_evento": "Plantão", "data_evento": dia.isoformat()} for dia in dias_pedidos
+    ]}
+    return eventos_agenda, pedido
+
+
+def _visualizador_por_dia(eventos):
+    """Devolve só os eventos do dia consultado, como o Google faria."""
+    visualizador = MagicMock()
+
+    def consultar(entrada, **_):
+        dia = entrada["inicio"][:10]
+        return {"status": "sucesso",
+                "dados": {"ocupados": [e for e in eventos if e["inicio"][:10] == dia]}}
+
+    visualizador.executar_json.side_effect = consultar
+    return visualizador
+
+
+def test_exclusao_em_massa_segue_com_os_encontrados_e_avisa_o_que_faltou():
+    hoje = datetime.now(config.FUSO).date()
+    d1, d2, d3 = (hoje + timedelta(days=n) for n in (2, 3, 4))
+    eventos_agenda, pedido = _plantoes([d1, d3], [d1, d2, d3])
+    excluidor = MagicMock()
+    excluidor.executar_json.side_effect = lambda entrada: {
+        "status": "sucesso", "dados": {"evento": {"id": entrada["id"], "titulo": "Plantão"}},
+    }
+    supervisor = AgenteSupervisor(
+        visualizador=_visualizador_por_dia(eventos_agenda),
+        excluidor=excluidor,
+        consultar_llm=simular_llm("excluir", pedido),
+    )
+
+    primeiro = supervisor.executar("Apague os plantões")
+    assert primeiro["status"] == "confirmacao"
+    assert primeiro["formulario"]["lote"] == {"atual": 1, "total": 2}
+    assert primeiro["formulario"]["nao_encontrados"] == [
+        {"titulo": "Plantão", "quando": f"{d2:%d/%m}", "motivo": "não encontrado nessa data"},
+    ]
+    excluidor.executar_json.assert_not_called()
+
+    segundo = supervisor._confirmar_lote(True)
+    assert segundo["status"] == "confirmacao"
+    assert segundo["formulario"]["lote"] == {"atual": 2, "total": 2}
+    assert "nao_encontrados" not in segundo["formulario"]
+
+    final = supervisor._confirmar_lote(True)
+    assert final["status"] == "parcial"
+    assert [c.args[0]["id"] for c in excluidor.executar_json.call_args_list] == [
+        f"plantao-{d1:%d}", f"plantao-{d3:%d}",
+    ]
+    assert final["mensagem"].startswith("2 de 3 eventos excluídos.")
+    assert f"Não encontrei: Plantão ({d2:%d/%m}): não encontrado nessa data." in final["mensagem"]
+
+
+def test_edicao_em_massa_sem_nenhum_encontrado_nao_abre_cartao():
+    hoje = datetime.now(config.FUSO).date()
+    d1, d2 = hoje + timedelta(days=2), hoje + timedelta(days=3)
+    _, pedido = _plantoes([], [d1, d2])
+    for item in pedido["eventos"]:
+        item["alteracoes"] = {"local": "Sala 3"}
+    editor = MagicMock()
+    supervisor = AgenteSupervisor(
+        visualizador=_visualizador_por_dia([]),
+        editor=editor,
+        consultar_llm=simular_llm("editar", pedido),
+    )
+
+    resposta = supervisor.executar("Coloque os plantões na Sala 3")
+
+    assert resposta["status"] == "esclarecimento"
+    assert "Não encontrei nenhum dos eventos para editar" in resposta["mensagem"]
+    assert supervisor.lote_pendente is None
+    editor.executar_json.assert_not_called()
+
+
+def test_lote_com_agenda_indisponivel_nao_faz_nada():
+    hoje = datetime.now(config.FUSO).date()
+    _, pedido = _plantoes([], [hoje + timedelta(days=2)])
+    visualizador = MagicMock()
+    visualizador.executar_json.side_effect = RuntimeError("503")
+    supervisor = AgenteSupervisor(
+        visualizador=visualizador, excluidor=MagicMock(),
+        consultar_llm=simular_llm("excluir", {"eventos": pedido["eventos"] * 2}),
+    )
+
+    resposta = supervisor.executar("Apague os plantões")
+
+    assert resposta["status"] == "erro"
+    assert supervisor.lote_pendente is None

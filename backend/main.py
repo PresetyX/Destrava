@@ -326,7 +326,10 @@ def confirmar_agendamento(
 
         dados = resultado.get("dados")
         eventos_criados = dados.get("eventos_criados", []) if isinstance(dados, dict) else []
-        projeto_id = uuid.uuid4().hex[:12] if eventos_criados else None
+        # O Supervisor já gravou o projeto em cada evento do Google; o banco local usa o mesmo.
+        projeto_id = (dados.get("projeto_id") if isinstance(dados, dict) else None) or (
+            uuid.uuid4().hex[:12] if eventos_criados else None
+        )
         salvar_storypoints_eventos(eventos_criados, projeto_id=projeto_id)
         return resultado
 

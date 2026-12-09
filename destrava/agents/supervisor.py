@@ -5,6 +5,7 @@ from calendar import monthrange
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable, Literal
 import re
+import uuid
 import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -221,6 +222,36 @@ def _interpretar_escopo_exclusao(pedido: str) -> str | None:
     ):
         return "ocorrencia"
     return _normalizar_escopo_exclusao(pedido)
+
+
+def _item_nao_encontrado(item: dict, erro: dict) -> dict:
+    """Evento de um lote que não foi localizado (ou ficou ambíguo), para avisar o usuário."""
+    titulo = str(item.get("titulo_evento") or "Evento").strip() or "Evento"
+    data = str(item.get("data_evento") or "")
+    try:
+        quando = date.fromisoformat(data).strftime("%d/%m")
+    except ValueError:
+        quando = data
+    hora = item.get("hora_evento")
+    if isinstance(hora, str) and hora:
+        quando = f"{quando} às {hora}" if quando else hora
+    mensagem = str(erro.get("mensagem") or "")
+    if mensagem.startswith("Não encontrei"):
+        motivo = "não encontrado nessa data"
+    elif mensagem.startswith("Encontrei mais de um"):
+        motivo = "há mais de um evento com esse título; informe o horário"
+    else:
+        motivo = mensagem or "não foi possível localizar"
+    return {"titulo": titulo, "quando": quando, "motivo": motivo}
+
+
+def _texto_nao_encontrados(itens: list[dict]) -> str:
+    """'Plantão de dúvidas (15/12): não encontrado nessa data; …'"""
+    return "; ".join(
+        f"{item['titulo']} ({item['quando']}): {item['motivo']}" if item.get("quando")
+        else f"{item['titulo']}: {item['motivo']}"
+        for item in itens
+    )
 
 
 OPCOES_DE_ESCOPO = ["Só esta ocorrência", "Todas as ocorrências", "Esta e as seguintes"]
@@ -1808,6 +1839,9 @@ class AgenteSupervisor:
                     "mensagem": f"O horário de '{evento['titulo']}' não está mais livre. Nenhum evento foi criado."
                 }
 
+        # Um código por plano agendado: vai em cada evento criado (no Google e
+        # no banco local) e liga as sessões ao mesmo projeto.
+        projeto_id = uuid.uuid4().hex[:12]
         criados = []
         for evento in eventos:
             # Também verifica imediatamente antes de cada criação.
@@ -1816,17 +1850,17 @@ class AgenteSupervisor:
                     "status": "parcial" if criados else "erro",
                     "acao": "planejar",
                     "mensagem": "A disponibilidade mudou durante o agendamento. Confira a agenda antes de tentar novamente.",
-                    "dados": {"eventos_criados": criados}
+                    "dados": {"eventos_criados": criados, "projeto_id": projeto_id}
                 }
 
             try:
-                resposta = self.criador.executar_json(evento)
+                resposta = self.criador.executar_json({**evento, "projeto_id": projeto_id})
             except Exception as erro:
                 return {
                     "status": "parcial" if criados else "erro",
                     "acao": "planejar",
                     "mensagem": f"Falha ao criar evento: {erro}. Confira a agenda antes de tentar novamente.",
-                    "dados": {"eventos_criados": criados}
+                    "dados": {"eventos_criados": criados, "projeto_id": projeto_id}
                 }
 
             if not isinstance(resposta, dict) or resposta.get("status") != "sucesso":
@@ -1834,20 +1868,21 @@ class AgenteSupervisor:
                     "status": "parcial" if criados else "erro",
                     "acao": "planejar",
                     "mensagem": "O Google não confirmou uma das criações. Confira a agenda antes de tentar novamente.",
-                    "dados": {"eventos_criados": criados}
+                    "dados": {"eventos_criados": criados, "projeto_id": projeto_id}
                 }
 
             try:
                 criado = resposta["dados"]["evento"]
                 story_points = evento.get("story_points")
                 criado["story_points"] = story_points if isinstance(story_points, int) else 0
+                criado["projeto_id"] = projeto_id
                 criados.append(criado)
             except (KeyError, TypeError):
                 return {
                     "status": "parcial",
                     "acao": "planejar",
                     "mensagem": "O Criar confirmou sucesso, mas não devolveu os dados do evento. Verifique sua agenda.",
-                    "dados": {"eventos_criados": criados}
+                    "dados": {"eventos_criados": criados, "projeto_id": projeto_id}
                 }
 
             # O Criar sinaliza se o Google devolveu um horário diferente do pedido.
@@ -1856,13 +1891,13 @@ class AgenteSupervisor:
                 return {
                     "status": "parcial", "acao": "planejar",
                     "mensagem": "O Google devolveu um horário diferente do solicitado. Verifique sua agenda.",
-                    "dados": {"eventos_criados": criados}
+                    "dados": {"eventos_criados": criados, "projeto_id": projeto_id}
                 }
 
         return {
             "status": "sucesso", "acao": "planejar",
             "mensagem": f"{len(criados)} tarefas criadas no Google Calendar!",
-            "dados": {"eventos_criados": criados}
+            "dados": {"eventos_criados": criados, "projeto_id": projeto_id}
         }
 
     def verificar_disponibilidade(self, evento: dict, dias_autorizados: list[dict] | None = None) -> bool:
@@ -2065,6 +2100,11 @@ class AgenteSupervisor:
         formulario = _cartao_da_operacao(operacao)
         if aviso:
             formulario["aviso"] = aviso
+        total = len(lote["operacoes"])
+        if total > 1:
+            formulario["lote"] = {"atual": indice + 1, "total": total}
+        if indice == 0 and lote.get("nao_encontrados"):
+            formulario["nao_encontrados"] = list(lote["nao_encontrados"])
         evento = operacao["evento"]
         inicio = datetime.fromisoformat(evento["inicio"])
         fim = datetime.fromisoformat(evento["fim"])
@@ -2094,8 +2134,9 @@ class AgenteSupervisor:
         eventos = lote["eventos"]
         falhas = lote["falhas"]
         cancelados = lote["cancelados"]
+        nao_encontrados = lote.get("nao_encontrados") or []
         total = len(lote["operacoes"])
-        if eventos and (falhas or cancelados):
+        if eventos and (falhas or cancelados or nao_encontrados):
             status = "parcial"
         elif eventos:
             status = "sucesso"
@@ -2109,6 +2150,8 @@ class AgenteSupervisor:
             mensagem = f"{len(eventos)} eventos {verbos[lote['acao']]} com sucesso."
         elif status == "cancelado":
             mensagem = f"Nenhum evento foi alterado; {len(cancelados)} cancelados."
+        elif eventos and not (falhas or cancelados):
+            mensagem = f"{len(eventos)} de {total + len(nao_encontrados)} eventos {verbos[lote['acao']]}."
         else:
             processados = len(eventos) + len(falhas)
             mensagem = f"{processados} de {total} eventos processados."
@@ -2118,11 +2161,14 @@ class AgenteSupervisor:
                 mensagem += " Falhas: " + "; ".join(
                     f"{falha['titulo']}: {falha['mensagem']}" for falha in falhas
                 )
+        if nao_encontrados:
+            mensagem += f" Não encontrei: {_texto_nao_encontrados(nao_encontrados)}."
         return {
             "status": status,
             "acao": lote["acao"],
             "mensagem": mensagem,
-            "dados": {"eventos": eventos, "falhas": falhas, "cancelados": cancelados},
+            "dados": {"eventos": eventos, "falhas": falhas, "cancelados": cancelados,
+                      "nao_encontrados": nao_encontrados},
         }
 
     def _confirmar_lote(
@@ -2905,6 +2951,9 @@ class AgenteSupervisor:
             else _normalizar_escopo_exclusao(dados.get(chave_escopo))
         )
         operacoes: list[dict] = []
+        # Eventos do pedido que não foram localizados: os outros seguem, um
+        # cartão por vez, e o usuário é avisado de quais ficaram de fora.
+        nao_encontrados: list[dict] = []
         alvos_recorrentes_sem_escopo = False
         ids_edicao: set[str] = set()
         ids_exclusao_total: set[str] = set()
@@ -2963,13 +3012,16 @@ class AgenteSupervisor:
 
             evento, erro = self._localizar_evento(item, acao)
             if erro:
-                return erro
+                if erro.get("status") == "erro":
+                    # Agenda indisponível: nada do lote é feito.
+                    return erro
+                nao_encontrados.append(_item_nao_encontrado(item, erro))
+                continue
             if not evento or not isinstance(evento.get("id"), str) or not evento["id"]:
-                return {
-                    "status": "erro",
-                    "acao": acao,
-                    "mensagem": f"O evento {indice} não tem um ID válido. Nenhuma alteração foi feita.",
-                }
+                nao_encontrados.append(_item_nao_encontrado(
+                    item, {"mensagem": "o evento encontrado não tem um ID válido"}
+                ))
+                continue
 
             entrada = {"id": evento["id"], **(alteracoes or {})}
             if acao == "editar":
@@ -3042,6 +3094,19 @@ class AgenteSupervisor:
                 operacao["sobreposicoes"] = conflitos or []
             operacoes.append(operacao)
 
+        if not operacoes:
+            verbo = "editar" if acao == "editar" else "excluir"
+            return {
+                "status": "esclarecimento",
+                "acao": "esclarecer",
+                "pedido": acao,
+                "mensagem": (
+                    f"Não encontrei nenhum dos eventos para {verbo}: "
+                    f"{_texto_nao_encontrados(nao_encontrados)}. Confira os títulos e as datas."
+                ),
+                "dados": {"nao_encontrados": nao_encontrados},
+            }
+
         if alvos_recorrentes_sem_escopo:
             self.exclusao_recorrente_pendente = {"acao": acao, "eventos": itens}
             return _pergunta_de_escopo(acao, lote=True)
@@ -3053,6 +3118,7 @@ class AgenteSupervisor:
             "eventos": [],
             "falhas": [],
             "cancelados": [],
+            "nao_encontrados": nao_encontrados,
         }
         return self._pedir_confirmacao_lote(self.lote_pendente)
 

@@ -110,6 +110,9 @@ class PedidoCriacao(BaseModel):
     recurrence: list[str] | None = None
     # Meta do plano da IA a que o evento pertence (fica em extendedProperties).
     meta: str | None = None
+    # Projeto a que a etapa pertence (fica em extendedProperties): todas as
+    # sessões de um mesmo plano agendado levam o mesmo código.
+    projeto_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
     @field_validator("titulo", mode="before")
     @classmethod
