@@ -24,7 +24,7 @@ O Planejador transforma a descrição de um projeto em uma lista de etapas (tare
 ```json
 { "tarefas": [
   { "etapa": 1, "titulo": "...", "objetivo": "...", "entregaveis": "...",
-    "demonstracao": "...", "dependencia": 0, "story_points": 3 }
+    "demonstracao": "...", "dependencias": [], "story_points": 3 }
 ] }
 ```
 
@@ -32,7 +32,7 @@ Regras validadas em código:
 
 - Campos extras são rejeitados; textos não podem ficar vazios nem só com espaços.
 - As etapas vão de 1 a N, sem saltos, repetições ou troca de ordem.
-- `dependencia` é `0` (nenhuma) ou a etapa de uma tarefa **anterior**, o que impede ciclos.
+- `dependencia` é `0` (nenhuma) ou a etapa de uma tarefa **anterior**, o que impede ciclos. É o palpite do LLM: a saída do agente troca esse campo por `dependencias` (lista; `0` → `[]`, `n` → `[n]`), que o usuário pode editar no card do plano antes de agendar.
 - Se o modelo não entender o pedido, devolve `nao_entendi` e o agente levanta `PedidoNaoEntendido`; a API responde `{"tarefas": [], "nao_entendi": true, ...}` e o chat pede o projeto de novo.
 - Resposta fora do contrato levanta `ErroPlanejador` (a API responde `502`).
 

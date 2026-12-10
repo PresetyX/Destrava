@@ -11,19 +11,42 @@ e devolve um JSON, sem usar LLM.
 
 O evento a alterar é identificado pelo ID (o Supervisor ou o painel manual já
 sabem qual é). Escopo OAuth: calendar (escrita).
+
+Evento recorrente: o mesmo escopo da exclusão.
+    "ocorrencia"        -> o ID é o da ocorrência; só ela muda.
+    "todas"             -> o ID é o da série; título, descrição, local e
+                           recorrência mudam na série, e um novo horário desloca
+                           todas as ocorrências pelo mesmo tanto que a ocorrência
+                           escolhida ("inicio_ocorrencia") foi deslocada.
+    "esta_e_seguintes"  -> a série original termina antes da ocorrência
+                           ("inicio_original") e uma nova série, com as
+                           alterações, começa nela.
 """
 
 from __future__ import annotations
 
 import re
-from datetime import datetime
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError, field_validator, model_validator
 
 from destrava.core import config
-from destrava.core.google_client import atualizar_evento, get_service, obter_evento
-from destrava.core.models import ErroInfo, Etapa, Fluxo, Periodo, RespostaAgente
+from destrava.core.google_client import (
+    atualizar_evento,
+    excluir_evento,
+    get_service,
+    inserir_evento,
+    obter_evento,
+)
+from destrava.core.models import (
+    ErroInfo,
+    Etapa,
+    Fluxo,
+    Periodo,
+    RespostaAgente,
+    validar_recurrence,
+)
 
 
 class PedidoEdicao(BaseModel):
@@ -39,6 +62,12 @@ class PedidoEdicao(BaseModel):
     fim: datetime | None = None
     descricao: str | None = None
     local: str | None = None
+    recurrence: list[str] | None = None
+    # Evento recorrente (ver o topo do módulo). Sem escopo: evento comum.
+    escopo: Literal["ocorrencia", "todas", "esta_e_seguintes"] | None = None
+    inicio_ocorrencia: datetime | None = None
+    fim_ocorrencia: datetime | None = None
+    inicio_original: str | None = None
 
     @field_validator("id", mode="before")
     @classmethod
@@ -54,7 +83,12 @@ class PedidoEdicao(BaseModel):
             raise ValueError("O título do evento não pode ficar vazio.")
         return valor.strip() if valor is not None else None
 
-    @field_validator("inicio", "fim")
+    @field_validator("recurrence")
+    @classmethod
+    def _recorrencia_valida(cls, valor: list[str] | None) -> list[str] | None:
+        return validar_recurrence(valor)
+
+    @field_validator("inicio", "fim", "inicio_ocorrencia", "fim_ocorrencia")
     @classmethod
     def _no_fuso_do_projeto(cls, valor: datetime | None) -> datetime | None:
         if valor is None:
@@ -69,6 +103,16 @@ class PedidoEdicao(BaseModel):
             raise ValueError("Envie início e fim juntos para mudar o horário.")
         if self.inicio is not None and self.fim is not None and self.inicio >= self.fim:
             raise ValueError("O início deve ser anterior ao fim.")
+        if self.escopo == "ocorrencia" and self.recurrence is not None:
+            raise ValueError(
+                "A recorrência vale para a série: escolha todas as ocorrências "
+                "ou esta e as seguintes para mudar a regra."
+            )
+        if self.escopo in ("todas", "esta_e_seguintes") and self.inicio is not None \
+                and self.inicio_ocorrencia is None:
+            raise ValueError("Informe o início da ocorrência para mudar o horário da série.")
+        if self.escopo == "esta_e_seguintes" and not self.inicio_original:
+            raise ValueError("Informe o início original da ocorrência.")
         return self
 
 
@@ -95,6 +139,8 @@ def montar_alteracoes(pedido: PedidoEdicao) -> dict[str, Any]:
         alteracoes["description"] = pedido.descricao
     if pedido.local is not None:
         alteracoes["location"] = pedido.local
+    if pedido.recurrence is not None:
+        alteracoes["recurrence"] = pedido.recurrence
     if pedido.inicio is not None and pedido.fim is not None:
         alteracoes["start"] = {"dateTime": pedido.inicio.isoformat(), "timeZone": str(config.FUSO)}
         alteracoes["end"] = {"dateTime": pedido.fim.isoformat(), "timeZone": str(config.FUSO)}
@@ -150,7 +196,7 @@ def evento_resumido(evento: dict[str, Any]) -> dict[str, Any]:
     fim = evento.get("end", {})
     privado = evento.get("extendedProperties", {}).get("private", {})
     meta = privado.get("meta")
-    resumo = {
+    resumo: dict[str, Any] = {
         "id": evento.get("id"),
         "titulo": evento.get("summary") or "(sem título)",
         "inicio": inicio.get("dateTime") or inicio.get("date"),
@@ -159,6 +205,8 @@ def evento_resumido(evento: dict[str, Any]) -> dict[str, Any]:
         "descricao": evento.get("description") or "",
         "local": evento.get("location") or "",
     }
+    if evento.get("recurrence") is not None:
+        resumo["recurrence"] = evento["recurrence"]
     if meta:
         resumo["meta"] = meta
     if privado.get("concluido") == "true":
@@ -167,6 +215,83 @@ def evento_resumido(evento: dict[str, Any]) -> dict[str, Any]:
         if tempo.isdigit():
             resumo["tempo_gasto_minutos"] = int(tempo)
     return resumo
+
+
+def _momento_google(valor: dict[str, Any]) -> datetime:
+    """Início/fim de um evento do Google com horário (não de dia inteiro)."""
+    bruto = valor.get("dateTime")
+    if not bruto:
+        raise ValueError("Mudar o horário de uma série de dia inteiro não é suportado.")
+    momento = datetime.fromisoformat(bruto.replace("Z", "+00:00"))
+    return momento if momento.tzinfo else momento.replace(tzinfo=config.FUSO)
+
+
+def _horario_google(momento: datetime, fuso: str | None) -> dict[str, str]:
+    return {"dateTime": momento.isoformat(), "timeZone": fuso or str(config.FUSO)}
+
+
+def _sem_horario(alteracoes: dict[str, Any]) -> dict[str, Any]:
+    return {campo: valor for campo, valor in alteracoes.items() if campo not in ("start", "end")}
+
+
+def _deslocar_serie(serie: dict[str, Any], pedido: PedidoEdicao) -> dict[str, Any]:
+    """Novo início/fim da série: o mesmo deslocamento e a nova duração da ocorrência."""
+    deslocamento = pedido.inicio - pedido.inicio_ocorrencia
+    inicio = _momento_google(serie.get("start", {})) + deslocamento
+    fuso = serie.get("start", {}).get("timeZone")
+    return {"start": _horario_google(inicio, fuso),
+            "end": _horario_google(inicio + (pedido.fim - pedido.inicio), fuso)}
+
+
+def _editar_serie(servico, pedido: PedidoEdicao, alteracoes: dict[str, Any]) -> dict[str, Any]:
+    """Escopo "todas" ou "esta_e_seguintes". Devolve a série alterada ou a nova série."""
+    from destrava.tools.excluir import _truncar_recurrence
+
+    serie = obter_evento(servico, pedido.id)
+    if serie.get("status") == "cancelled":
+        raise LookupError("Este evento foi excluído.")
+    if (pedido.inicio is not None and pedido.inicio <= datetime.now(config.FUSO)
+            and pedido.inicio != pedido.inicio_ocorrencia):
+        raise ValueError("Não é permitido mover eventos para o passado.")
+    corpo = _sem_horario(alteracoes)
+
+    recorrencia = serie.get("recurrence") or []
+    truncada = None
+    if pedido.escopo == "esta_e_seguintes":
+        truncada = _truncar_recurrence(recorrencia, pedido.inicio_original, serie.get("start"))
+        if not any(linha.upper().startswith("RRULE") for linha in truncada):
+            truncada = None  # é a primeira ocorrência: "esta e as seguintes" = a série toda
+
+    if truncada is None:
+        if pedido.inicio is not None:
+            corpo.update(_deslocar_serie(serie, pedido))
+        return atualizar_evento(servico, pedido.id, corpo) if corpo else serie
+
+    # Nova série a partir da ocorrência, com os dados da original e as alterações.
+    nova = {campo: serie[campo] for campo in (
+        "summary", "description", "location", "colorId", "reminders",
+        "transparency", "visibility", "extendedProperties",
+    ) if campo in serie}
+    nova["recurrence"] = recorrencia
+    nova.update(corpo)
+    fuso = serie.get("start", {}).get("timeZone")
+    if pedido.inicio is not None:
+        inicio, fim = pedido.inicio, pedido.fim
+    else:
+        inicio = pedido.inicio_ocorrencia or datetime.fromisoformat(
+            pedido.inicio_original.replace("Z", "+00:00")).astimezone(config.FUSO)
+        fim = pedido.fim_ocorrencia or inicio + (
+            _momento_google(serie.get("end", {})) - _momento_google(serie.get("start", {})))
+    nova["start"] = _horario_google(inicio, fuso)
+    nova["end"] = _horario_google(fim, fuso)
+    criada = inserir_evento(servico, nova)
+    try:
+        atualizar_evento(servico, pedido.id, {"recurrence": truncada})
+    except Exception:
+        # Sem encerrar a série antiga, a nova duplicaria as ocorrências.
+        excluir_evento(servico, criada["id"])
+        raise
+    return criada
 
 
 class AgenteEditar:
@@ -214,16 +339,21 @@ class AgenteEditar:
         alteracoes = montar_alteracoes(pedido)
         fluxo.inicio.status = "ok"
         fluxo.inicio.detalhe = {"evento_id": pedido.id, "campos": sorted(alteracoes)}
+        if pedido.escopo:
+            fluxo.inicio.detalhe["escopo"] = pedido.escopo
 
         # 2. MEIO: confere que o evento existe e aplica o PATCH.
         try:
             servico = self._service()
-            atual = obter_evento(servico, pedido.id)
-            if atual.get("status") == "cancelled":
-                raise LookupError("Este evento foi excluído.")
-            if _move_para_o_passado(pedido, atual):
-                raise ValueError("Não é permitido mover eventos para o passado.")
-            atualizado = atualizar_evento(servico, pedido.id, alteracoes) if alteracoes else atual
+            if pedido.escopo in ("todas", "esta_e_seguintes"):
+                atualizado = _editar_serie(servico, pedido, alteracoes)
+            else:
+                atual = obter_evento(servico, pedido.id)
+                if atual.get("status") == "cancelled":
+                    raise LookupError("Este evento foi excluído.")
+                if _move_para_o_passado(pedido, atual):
+                    raise ValueError("Não é permitido mover eventos para o passado.")
+                atualizado = atualizar_evento(servico, pedido.id, alteracoes) if alteracoes else atual
         except Exception as erro:
             fluxo.meio.status = "erro"
             return RespostaAgente(
@@ -247,7 +377,7 @@ class AgenteEditar:
 
         # 3. FIM: confere se o horário devolvido é o pedido.
         fluxo.fim.status = "ok"
-        if pedido.inicio is not None and periodo is not None:
+        if pedido.inicio is not None and periodo is not None and pedido.escopo != "todas":
             fluxo.fim.detalhe = {
                 "periodo_confere": periodo.inicio == pedido.inicio and periodo.fim == pedido.fim
             }

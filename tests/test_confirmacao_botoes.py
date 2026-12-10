@@ -25,11 +25,18 @@ def _evento():
 @pytest.fixture
 def cenario(monkeypatch):
     salvos = []
-    monkeypatch.setattr(chat, "salvar_storypoints_eventos", salvos.extend)
+    monkeypatch.setattr(
+        chat, "salvar_storypoints_eventos",
+        lambda eventos, projeto_id=None: salvos.extend(
+            {**evento, "projeto_salvo": projeto_id} for evento in eventos
+        ),
+    )
     criador = MagicMock()
     criador.executar_json.side_effect = lambda e: {"status": "sucesso", "dados": {"evento": {"id": "1", **e}}}
     llm = MagicMock()
-    supervisor = AgenteSupervisor(visualizador=MagicMock(), criador=criador, consultar_llm=llm)
+    visualizador = MagicMock()
+    visualizador.executar_json.return_value = {"status": "sucesso", "dados": {"ocupados": []}}
+    supervisor = AgenteSupervisor(visualizador=visualizador, criador=criador, consultar_llm=llm)
     supervisor.verificar_disponibilidade = MagicMock(return_value=True)
     monkeypatch.setattr(chat, "perguntar", llm)
     app = FastAPI()
@@ -100,6 +107,8 @@ def test_botao_sim_no_cronograma_salva_os_story_points(cenario):
 
     assert _tipos(linhas) == ["acao_agenda", "fim_conversa"]
     assert [e["story_points"] for e in salvos] == [3]
+    # O banco local usa o mesmo projeto gravado no evento do Google.
+    assert salvos[0]["projeto_salvo"] == salvos[0]["projeto_id"]
 
 
 @pytest.mark.parametrize("corpo", [{}, {"confirmado": "sim"}, {"confirmado": 1}])

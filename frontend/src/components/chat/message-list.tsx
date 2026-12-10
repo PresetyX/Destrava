@@ -61,6 +61,7 @@ export function MessageList({ userFirstName }: { userFirstName: string }) {
     <div className="relative min-h-0 flex-1">
       <div
         ref={scrollRef}
+        data-tutorial="chat"
         onScroll={onScroll}
         onWheel={(event) => event.deltaY < 0 && unpin()}
         onTouchMove={unpin}

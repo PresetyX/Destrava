@@ -60,12 +60,18 @@ def converter_evento_google(evento: dict) -> dict | None:
     else:
         return None
 
+    inicio_original = evento.get("originalStartTime") or {}
     return {
         "id": evento.get("id", ""),
         "titulo": evento.get("summary", "Compromisso"),
         "inicio": inicio,
         "fim": fim,
         "tipo": tipo,
+        "recurring_event_id": evento.get("recurringEventId"),
+        "original_start_time": (
+            inicio_original.get("dateTime") or inicio_original.get("date")
+        ),
+        "transparencia": evento.get("transparency", "opaque"),
     }
 
 
@@ -201,4 +207,4 @@ class AgenteVisualizar:
         )
 
         # 5. Devolve como dicionário, com as datas em texto ISO.
-        return visualizacao.model_dump(mode="json")
+        return visualizacao.model_dump(mode="json", exclude_none=True)

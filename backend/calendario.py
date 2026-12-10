@@ -9,6 +9,7 @@ respostas de agenda seguem o envelope dos agentes (RespostaAgente):
     PUT    /calendar/events/{id}       -> dados {evento: EventDto}  (agente editar)
     DELETE /calendar/events/{id}       -> dados {evento_id}         (agente excluir)
     POST   /calendar/events/{id}/concluir {tempo_gasto_minutos}
+                                     -> {evento, conquista: {story_points, progresso}}
                                        -> dados {evento: EventDto}  (marca a etapa como feita)
 
     POST /auth/google/session {consent, scopes} -> {user, grantedScopes}
@@ -36,7 +37,12 @@ from googleapiclient.errors import HttpError
 from pydantic import BaseModel, Field, StrictInt
 
 from backend import perfil
-from backend.database import buscar_contexto_evento, buscar_storypoints_evento
+from backend.database import (
+    buscar_contexto_evento,
+    buscar_storypoints_evento,
+    registrar_conclusao,
+    remover_eventos,
+)
 from destrava.core import pomodoro
 from destrava.tools.criar import AgenteCriar
 from destrava.tools.editar import (
@@ -49,7 +55,13 @@ from destrava.tools.editar import (
 )
 from destrava.tools.excluir import AgenteExcluir
 from destrava.core import config
-from destrava.core.google_client import atualizar_evento, get_service, listar_eventos, obter_evento
+from destrava.core.google_client import (
+    atualizar_evento,
+    get_service,
+    listar_eventos,
+    listar_eventos_do_projeto,
+    obter_evento,
+)
 from destrava.core.models import ErroInfo, Etapa, Fluxo, RespostaAgente
 
 router = APIRouter()
@@ -126,6 +138,7 @@ class EventoEscrita(BaseModel):
     fim: str
     descricao: str | None = None
     local: str | None = None
+    recurrence: list[str] | None = None
     meta: str | None = None
 
 
@@ -201,7 +214,14 @@ def editar(id_evento: str, evento: EventoEscrita) -> dict:
 @router.delete("/calendar/events/{id_evento}")
 def excluir(id_evento: str) -> dict:
     servico = _servico()
-    return AgenteExcluir(servico=servico).executar_json({"id": id_evento})
+    resposta = AgenteExcluir(servico=servico).executar_json({"id": id_evento})
+    if resposta.get("status") == "sucesso":
+        # A sessão apagada deixa de contar no total do projeto.
+        try:
+            remover_eventos([id_evento])
+        except Exception as erro:
+            print(f"Não consegui tirar o evento excluído do banco local: {erro}")
+    return resposta
 
 
 # Um agendamento cabe em um dia: mais que isso é erro de digitação.
@@ -243,7 +263,64 @@ def concluir(id_evento: str, corpo: ConcluirRequest, request: Request) -> dict:
         return _envelope_erro("tarefa_nao_concluida", "HttpError", str(erro.reason))
     _registrar_tempo_real(request, id_evento, bruto, corpo.tempo_gasto_minutos)
     evento = _converter_inicio_fim(evento_resumido(atualizado))
-    return _envelope_sucesso("tarefa_concluida", {"evento": evento})
+    return _envelope_sucesso(
+        "tarefa_concluida",
+        {"evento": evento, "conquista": _conquista(id_evento, _projeto_do_evento(bruto), servico)},
+    )
+
+
+def _projeto_do_evento(evento: dict) -> str | None:
+    """Projeto gravado no próprio evento do Google (extendedProperties.private)."""
+    privado = (evento.get("extendedProperties") or {}).get("private") or {}
+    projeto_id = privado.get("projeto_id")
+    return projeto_id if isinstance(projeto_id, str) and projeto_id else None
+
+
+def _conquista(id_evento: str, projeto_id: str | None = None, servico=None) -> dict:
+    """O que a tela de parabéns mostra: story points da etapa e progresso do projeto.
+
+    Com o código do projeto no evento, o progresso vem do Google Agenda: as
+    sessões com esse código e quantas estão concluídas, quem quer que as tenha
+    concluído e em qualquer máquina. Sem o código (planos antigos) ou se o
+    Google falhar, vale o banco local. Uma falha aqui não desfaz a conclusão: a
+    tela só mostra menos.
+    """
+    conquista: dict[str, Any] = {"story_points": None, "progresso": None}
+    try:
+        conquista["story_points"] = buscar_storypoints_evento(id_evento)
+        conquista["progresso"] = registrar_conclusao(
+            id_evento, datetime.now(config.FUSO).isoformat(), projeto_id
+        )
+    except Exception as erro:
+        print(f"Não consegui calcular o progresso do projeto: {erro}")
+    if projeto_id and servico is not None:
+        progresso = _progresso_no_google(servico, projeto_id, id_evento)
+        if progresso is not None:
+            conquista["progresso"] = progresso
+    return conquista
+
+
+def _progresso_no_google(servico, projeto_id: str, id_evento: str) -> dict | None:
+    """Conta no Google as sessões do projeto e quantas já foram concluídas."""
+    try:
+        sessoes = [
+            evento for evento in listar_eventos_do_projeto(servico, projeto_id)
+            if evento.get("status") != "cancelled"
+        ]
+    except Exception as erro:
+        print(f"Não consegui consultar as sessões do projeto no Google: {erro}")
+        return None
+    if not sessoes:
+        return None
+    # A sessão desta conclusão conta como feita mesmo que o Google ainda não a
+    # devolva atualizada.
+    concluidas = sum(
+        1 for evento in sessoes if evento.get("id") == id_evento or tarefa_concluida(evento)
+    )
+    total = len(sessoes)
+    if all(evento.get("id") != id_evento for evento in sessoes):
+        concluidas, total = concluidas + 1, total + 1
+    return {"concluidas": concluidas, "total": total}
 
 
 def _texto_do_evento(evento: dict) -> str:
@@ -268,8 +345,9 @@ def _registrar_amostra_especializada(id_evento: str, evento: dict, minutos: int,
         texto = (contexto.get("texto_tarefa") or "").strip() or _texto_do_evento(evento)
         if not texto:
             return
-        privado = evento.get("extendedProperties", {}).get("private", {})
-        projeto_id = contexto.get("projeto_id") or privado.get("meta") or id_evento
+        privado = (evento.get("extendedProperties") or {}).get("private") or {}
+        projeto_id = (contexto.get("projeto_id") or _projeto_do_evento(evento)
+                      or privado.get("meta") or id_evento)
         registrar_e_atualizar_modelo_usuario(
             email=email,
             texto=texto,
@@ -282,7 +360,7 @@ def _registrar_amostra_especializada(id_evento: str, evento: dict, minutos: int,
 
 
 def _registrar_amostra_global(id_evento: str, evento: dict, minutos: int, fracao: float | None) -> None:
-    """Alimenta o dataset global e dispara retreinamento automático."""
+    """Alimenta o dataset global (o treino do modelo global continua manual)."""
     import sys
     registrar_e_atualizar_global = sys.modules[__name__].registrar_e_atualizar_global
 
@@ -298,7 +376,6 @@ def _registrar_amostra_global(id_evento: str, evento: dict, minutos: int, fracao
         registrar_e_atualizar_global(
             texto=texto,
             story_points=story_points_reais,
-            sincrono=False,
         )
     except Exception as erro:
         print(f"Não consegui atualizar o modelo global: {erro}")

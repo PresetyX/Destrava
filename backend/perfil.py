@@ -8,7 +8,9 @@ da conta é aplicado:
     - hora livre (min_free_slot_minutes) -> config.DURACAO_MINIMA_LIVRE: menor
       lacuna da agenda que conta como horário livre para encaixar uma tarefa
       (perfis sem esse campo continuam com o padrão de 30 minutos);
-    - calibração -> pomodoro.MINUTOS_POR_STORY_POINT (tempo de cada story point).
+    - calibração -> pomodoro.MINUTOS_POR_STORY_POINT (tempo de cada story point);
+    - horários fixos (aula, trabalho... fora do Google Agenda) ->
+      config.HORARIOS_FIXOS: o Supervisor avisa quando um evento cai neles.
 
 TODO(BD): o perfil ainda fica em data/perfis.json. Quando o banco de dados dos
 story points estiver pronto, trocar _ler_perfis/_gravar_perfis pelo acesso ao
@@ -18,6 +20,8 @@ Rotas:
     GET  /perfil                      perfil da conta (onboarding pendente?)
     PUT  /perfil/sono                 salva os horários de dormir e acordar
     PUT  /perfil/hora-livre           salva o tempo mínimo de uma "hora livre"
+    PUT  /perfil/horarios-fixos       salva os horários fixos (lista, pode ser vazia)
+    POST /perfil/tutorial             decide e registra a primeira exibição do tutorial
     POST /perfil/restaurar            volta sono, hora livre e story points ao padrão
     POST /perfil/interpretar          lê "11 da noite", "7h30", "1h30"...
 """
@@ -26,14 +30,21 @@ import json
 import statistics
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, StrictInt
 
-from destrava.core import config, pomodoro
-from destrava.core.horario import interpretar_duracao, interpretar_horario
+from destrava.core import config, horarios_fixos, pomodoro
+from destrava.core.horario import (
+    interpretar_duracao,
+    interpretar_horario,
+    numero_sem_unidade,
+    opcoes_de_horario,
+    relogio_sem_unidade,
+)
 
 router = APIRouter()
 
@@ -49,7 +60,6 @@ _PADRAO_MIN_FREE_SLOT = config.MIN_FREE_SLOT_MINUTOS_PADRAO
 
 SONO_MINIMO_HORAS = 3
 SONO_MAXIMO_HORAS = 14
-MINIMO_RESPOSTAS_CALIBRACAO = 3
 MINUTOS_SP_MINIMO = 5
 MINUTOS_SP_MAXIMO = 8 * 60
 MIN_FREE_SLOT_MINIMO = config.MIN_FREE_SLOT_MINUTOS_MINIMO
@@ -74,11 +84,15 @@ def _ler_perfis() -> dict[str, dict[str, Any]]:
 
 def _gravar_perfis(perfis: dict[str, dict[str, Any]]) -> None:
     CAMINHO_PERFIS.parent.mkdir(parents=True, exist_ok=True)
-    CAMINHO_PERFIS.write_text(json.dumps(perfis, ensure_ascii=False, indent=2), encoding="utf-8")
+    with TemporaryDirectory(dir=CAMINHO_PERFIS.parent) as pasta:
+        temporario = Path(pasta) / CAMINHO_PERFIS.name
+        temporario.write_text(json.dumps(perfis, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporario.replace(CAMINHO_PERFIS)
 
 
 def obter_perfil(email: str) -> dict[str, Any]:
-    return _ler_perfis().get(email.lower(), {})
+    with _LOCK:
+        return _ler_perfis().get(email.lower(), {})
 
 
 def _atualizar_perfil(email: str, **campos: Any) -> dict[str, Any]:
@@ -117,6 +131,15 @@ def aplicar_perfil(perfil: dict[str, Any]) -> None:
     calibracao = perfil.get("calibracao") or {}
     pomodoro.MINUTOS_POR_STORY_POINT = int(calibracao.get("minutos_por_story_point") or _PADRAO_MINUTOS_SP)
     config.DURACAO_MINIMA_LIVRE = timedelta(minutes=min_free_slot_do_perfil(perfil))
+    config.HORARIOS_FIXOS = horarios_fixos_do_perfil(perfil)
+
+
+def horarios_fixos_do_perfil(perfil: dict[str, Any]) -> list[dict[str, Any]]:
+    """Horários fixos do perfil; lista vazia se faltar ou estiver inválido (editado à mão)."""
+    try:
+        return horarios_fixos.validar_blocos(perfil.get("horarios_fixos") or [])
+    except (ValueError, AttributeError, TypeError):
+        return []
 
 
 def ativar_conta(email: str | None) -> None:
@@ -159,20 +182,18 @@ def horas_de_sono(dormir: time, acordar: time) -> float:
 def calcular_minutos_por_story_point(respostas: list[int | None], pontos: list[int]) -> float:
     """Minutos de trabalho por story point a partir das respostas de calibração.
 
-    Respostas puladas (None) ficam de fora. Para ser robusto a um chute muito
-    fora da curva, descarta as razões (minutos / pontos) mais de 3x acima ou
-    abaixo da mediana e usa a média ponderada pelos pontos (soma dos minutos /
-    soma dos pontos): tarefas grandes pesam mais que as de 1 ponto, cujo tempo
-    varia mais.
-
-    Raises:
-        ValueError: Menos de MINIMO_RESPOSTAS_CALIBRACAO respostas válidas.
+    "Não sei" (None) vale o padrão do dataset: os story points da tarefa vezes
+    o padrão de fábrica (60 min). Não há mínimo de respostas: com todas em
+    "Não sei", o resultado é o próprio padrão. Para ser robusto a um chute
+    muito fora da curva, descarta as razões (minutos / pontos) mais de 3x acima
+    ou abaixo da mediana e usa a média ponderada pelos pontos (soma dos minutos
+    / soma dos pontos): tarefas grandes pesam mais que as de 1 ponto, cujo
+    tempo varia mais.
     """
-    pares = [(r, p) for r, p in zip(respostas, pontos) if r is not None]
-    if len(pares) < MINIMO_RESPOSTAS_CALIBRACAO:
-        raise ValueError(
-            f"Responda pelo menos {MINIMO_RESPOSTAS_CALIBRACAO} perguntas para calibrar."
-        )
+    pares = [
+        (resposta if resposta is not None else ponto * _PADRAO_MINUTOS_SP, ponto)
+        for resposta, ponto in zip(respostas, pontos)
+    ]
     mediana = statistics.median(r / p for r, p in pares)
     filtrados = [(r, p) for r, p in pares if mediana / 3 <= r / p <= mediana * 3] or pares
     media = sum(r for r, _ in filtrados) / sum(p for _, p in filtrados)
@@ -180,14 +201,57 @@ def calcular_minutos_por_story_point(respostas: list[int | None], pontos: list[i
 
 
 def salvar_calibracao(minutos_por_sp: float, respostas: list[int | None]) -> None:
-    """Aplica a calibração e, com uma conta ativa, grava no perfil dela."""
+    """Aplica a calibração e, com uma conta ativa, grava no perfil dela.
+
+    A calibração vale como ``observacoes`` tarefas na média (as respostas
+    conhecidas; pelo menos 1). Cada tarefa concluída depois soma uma
+    observação (registrar_tempo_real).
+    """
     minutos = round(minutos_por_sp)
     pomodoro.MINUTOS_POR_STORY_POINT = minutos
     if _email_ativo:
         _atualizar_perfil(
             _email_ativo,
-            calibracao={"minutos_por_story_point": minutos, "respostas": respostas},
+            calibracao={
+                "minutos_por_story_point": minutos,
+                "media": float(minutos_por_sp),
+                "observacoes": max(1, sum(r is not None for r in respostas)),
+                "respostas": respostas,
+            },
         )
+
+
+def registrar_tempo_real(minutos_por_sp: float) -> float:
+    """Soma o tempo real de uma tarefa concluída à média da conta e passa a usá-la.
+
+    Média ponderada: (média x observações + nova) / (observações + 1). O
+    resultado (entre 5 e 480 min) vira pomodoro.MINUTOS_POR_STORY_POINT, que
+    converte story points em minutos no planejamento, no replanejamento e no
+    encaixe. Com uma conta ativa, fica salvo na calibração do perfil.
+    Returns: a nova média (sem arredondar).
+    """
+    calibracao = (obter_perfil(_email_ativo).get("calibracao") or {}) if _email_ativo else {}
+    media = calibracao.get("media", calibracao.get("minutos_por_story_point"))
+    if media is None:
+        media = float(pomodoro.MINUTOS_POR_STORY_POINT)
+    observacoes = calibracao.get("observacoes")
+    if not isinstance(observacoes, int) or observacoes < 1:
+        respostas = calibracao.get("respostas") or []
+        observacoes = max(1, sum(r is not None for r in respostas))
+    nova = (float(media) * observacoes + float(minutos_por_sp)) / (observacoes + 1)
+    nova = min(max(nova, MINUTOS_SP_MINIMO), MINUTOS_SP_MAXIMO)
+    pomodoro.MINUTOS_POR_STORY_POINT = round(nova)
+    if _email_ativo:
+        _atualizar_perfil(
+            _email_ativo,
+            calibracao={
+                **calibracao,
+                "minutos_por_story_point": round(nova),
+                "media": nova,
+                "observacoes": observacoes + 1,
+            },
+        )
+    return nova
 
 
 def validar_min_free_slot(minutos: int) -> int:
@@ -209,6 +273,9 @@ def _resumo(email: str) -> dict[str, Any]:
         # Se o usuário já escolheu a hora livre, e o valor que vale (padrão 30).
         "min_free_slot_configurado": "min_free_slot_minutes" in perfil,
         "min_free_slot_minutes": min_free_slot_do_perfil(perfil),
+        # Se o usuário já respondeu a pergunta (mesmo que "Não tenho"), e os blocos.
+        "horarios_fixos_configurado": "horarios_fixos" in perfil,
+        "horarios_fixos": horarios_fixos_do_perfil(perfil),
         "calibracao": (
             {"minutos_por_story_point": calibracao["minutos_por_story_point"]} if calibracao else None
         ),
@@ -235,13 +302,30 @@ class HoraLivreRequest(BaseModel):
     min_free_slot_minutes: StrictInt
 
 
+class HorarioFixo(BaseModel):
+    nome: str | None = None
+    dias: list[StrictInt]
+    inicio: str
+    fim: str
+
+
+class HorariosFixosRequest(BaseModel):
+    email: str | None = None
+    horarios: list[HorarioFixo]
+class TutorialRequest(BaseModel):
+    email: str
+    ja_exibido: bool = False
+
+
 class RestaurarRequest(BaseModel):
     email: str | None = None
 
 
 class InterpretarRequest(BaseModel):
     texto: str
-    tipo: Literal["dormir", "acordar", "duracao"]
+    # duracao: calibração (número solto -> pergunta a unidade);
+    # minutos: hora livre (número solto = minutos, a pergunta já fala em minutos).
+    tipo: Literal["dormir", "acordar", "duracao", "minutos"]
 
 
 def _horario(texto: str, tipo: Literal["dormir", "acordar"]) -> time:
@@ -262,6 +346,24 @@ def _horario(texto: str, tipo: Literal["dormir", "acordar"]) -> time:
 @router.get("/perfil")
 def ler_perfil(email: str | None = None) -> dict[str, Any]:
     return _resumo(_conta(email))
+
+
+@router.post("/perfil/tutorial")
+def registrar_tutorial(corpo: TutorialRequest) -> dict[str, bool]:
+    """Reserva o tutorial para uma única visita ou importa uma exibição anterior."""
+    conta = _conta(None)
+    if corpo.email.strip().lower() != conta:
+        raise HTTPException(status_code=403, detail="A conta do tutorial deve ser a conta Google ativa.")
+
+    with _LOCK:
+        perfis = _ler_perfis()
+        perfil = perfis.setdefault(conta, {})
+        if perfil.get("tutorial_exibido") is True:
+            return {"exibir": False}
+        perfil["tutorial_exibido"] = True
+        _gravar_perfis(perfis)
+
+    return {"exibir": not corpo.ja_exibido}
 
 
 @router.put("/perfil/sono")
@@ -298,6 +400,20 @@ def salvar_hora_livre(corpo: HoraLivreRequest) -> dict[str, Any]:
     return _resumo(conta)
 
 
+@router.put("/perfil/horarios-fixos")
+def salvar_horarios_fixos(corpo: HorariosFixosRequest) -> dict[str, Any]:
+    """Horários fixos fora do sono (aula, trabalho...). Lista vazia = "Não tenho"."""
+    conta = _conta(corpo.email)
+    try:
+        blocos = horarios_fixos.validar_blocos([h.model_dump() for h in corpo.horarios])
+    except ValueError as erro:
+        raise HTTPException(status_code=422, detail=str(erro)) from erro
+    _atualizar_perfil(conta, horarios_fixos=blocos)
+    if conta == _email_ativo or _email_ativo is None:
+        ativar_conta(conta)
+    return _resumo(conta)
+
+
 def restaurar_padroes(email: str) -> None:
     """Grava no perfil os valores de fábrica de sono, hora livre e story points.
 
@@ -326,8 +442,22 @@ def restaurar(corpo: RestaurarRequest) -> dict[str, Any]:
 
 @router.post("/perfil/interpretar")
 def interpretar(corpo: InterpretarRequest) -> dict[str, Any]:
-    """Lê a resposta do onboarding: {valor} é "HH:MM" (sono) ou minutos (duração), ou null."""
-    if corpo.tipo == "duracao":
+    """Lê a resposta do onboarding: {valor} é "HH:MM" (sono) ou minutos (duração), ou null.
+
+    Quando a resposta é ambígua, valor é null e vem o que o chat precisa perguntar:
+        - sono: {"opcoes": ["10:00", "22:00"]} ("10" para dormir: manhã ou noite?)
+        - duracao e minutos: {"sem_unidade": 10} ("10": minutos, horas ou dias?)
+          ou {"relogio": [2, 20]} ("2:20": 2h20 ou 2 min e 20 s?)
+    """
+    if corpo.tipo in ("duracao", "minutos"):
+        numero = numero_sem_unidade(corpo.texto)
+        if numero is not None:
+            return {"valor": None, "sem_unidade": int(numero) if numero.is_integer() else numero}
+        relogio = relogio_sem_unidade(corpo.texto)
+        if relogio is not None:
+            return {"valor": None, "relogio": list(relogio)}
         return {"valor": interpretar_duracao(corpo.texto)}
-    valor = interpretar_horario(corpo.texto, corpo.tipo)
-    return {"valor": f"{valor:%H:%M}" if valor else None}
+    opcoes = opcoes_de_horario(corpo.texto, corpo.tipo)
+    if len(opcoes) > 1:
+        return {"valor": None, "opcoes": [f"{opcao:%H:%M}" for opcao in opcoes]}
+    return {"valor": f"{opcoes[0]:%H:%M}" if opcoes else None}

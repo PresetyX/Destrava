@@ -176,3 +176,5 @@ def test_o_backend_liga_a_conclusao_a_media_do_historico(monkeypatch, tmp_path):
     main.app.state.registrar_observacao(60.0)
 
     assert main.media_minutos_por_story_point == 45.0
+    # A média da conta passa a converter story points em minutos.
+    assert main.perfil.pomodoro.MINUTOS_POR_STORY_POINT == 60  # (60 x 1 + 60) / 2

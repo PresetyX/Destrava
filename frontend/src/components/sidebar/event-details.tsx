@@ -15,7 +15,9 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { useAuthStore } from "@/store/auth-store";
 import {
+  googleCalendarLink,
   formatDuration,
   formatLongDate,
   formatMinutes,
@@ -54,6 +56,8 @@ const SYNC_META: Record<
 export function EventDetails({ event }: { event: CalendarEvent }) {
   const sync = SYNC_META[event.syncStatus];
   const SyncIcon = sync.icon;
+  // Opens the event in the Destrava account, not the browser's default Google account.
+  const userEmail = useAuthStore((state) => state.user?.email);
 
   return (
     <div className="space-y-6">
@@ -106,6 +110,11 @@ export function EventDetails({ event }: { event: CalendarEvent }) {
         <Field icon={MapPin} label="Localização">
           {event.location || <Empty>Sem localização definida</Empty>}
         </Field>
+        {event.recurrence && event.recurrence.length > 0 && (
+          <Field icon={RefreshCw} label="Recorrência">
+            <span className="break-all font-mono text-xs">{event.recurrence.join("\n")}</span>
+          </Field>
+        )}
         <Field icon={RefreshCw} label="Status de sincronização da agenda">
           <span
             role="status"
@@ -123,7 +132,7 @@ export function EventDetails({ event }: { event: CalendarEvent }) {
 
       {event.link && (
         <a
-          href={event.link}
+          href={googleCalendarLink(event.link, userEmail)}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-purple-500/25 bg-white/5 text-sm font-medium transition hover:border-purple-400/50 hover:bg-white/10"

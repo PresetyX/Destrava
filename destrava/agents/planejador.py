@@ -5,9 +5,11 @@ from datetime import date
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from destrava.core.dependencias import com_lista_de_dependencias, dependencias_da_tarefa
 from destrava.core.intencao import normalizar, pede_projeto
 from destrava.core.llm_client import ErroLLM, perguntar
 from destrava.prompts.planejador import PROMPT_PLANEJADOR
+from destrava.prompts.planejador_feedback import PROMPT_PLANEJADOR_FEEDBACK
 from destrava.rag import obter_rag
 
 
@@ -24,7 +26,9 @@ class Tarefa(BaseModel):
     entregaveis: str = Field(min_length=1)
     demonstracao: str = Field(min_length=1)
     # A etapa de uma tarefa anterior, ou 0 quando a tarefa não depende de nenhuma.
-    # Que ela aponte para uma etapa anterior é conferido no agente.
+    # Que ela aponte para uma etapa anterior é conferido no agente. É o palpite
+    # da LLM: a saída do agente o converte em "dependencias" (lista), que o
+    # usuário pode editar antes de agendar (core/dependencias.py).
     dependencia: int = Field(ge=0)
     # O esforço estimado da tarefa, em story points.
     story_points: int = Field(ge=1)
@@ -54,11 +58,19 @@ ESQUEMA_PLANO = Plano.model_json_schema()
 # Esquema enviado ao Ollama como `format`: a resposta é um Plano ou um NaoEntendi.
 ESQUEMA_RESPOSTA = TypeAdapter(Plano | NaoEntendi).json_schema()
 
+# Esquema da resposta ao replanejar uma etapa: uma única Tarefa.
+ESQUEMA_TAREFA = Tarefa.model_json_schema()
 
+# Tamanho máximo do comentário do usuário ao replanejar uma etapa.
+MAX_FEEDBACK = 1000
+
+
+# Não continua o pedido anterior: a pessoa manda o projeto inteiro de novo.
 MENSAGEM_NAO_ENTENDI = (
-    "Não entendi. Pode me contar o que o software faz, onde ele roda "
-    "(web, celular, terminal…), quais funcionalidades você quer e, "
-    "se tiver, as tecnologias?"
+    "Não entendi o projeto. Para tentar de novo, envie um novo pedido completo, "
+    "em uma única mensagem, descrevendo o projeto inteiro: o que o software faz, "
+    "onde ele roda (web, celular, terminal…), quais funcionalidades você quer, "
+    "as tecnologias (se tiver) e o prazo."
 )
 
 
@@ -151,6 +163,82 @@ def fundir_configuracao(tarefas: list[dict]) -> list[dict]:
     return [fundida, *renumeradas]
 
 
+
+# ---------------------------------------------------------------- replanejar uma etapa
+
+
+def _dependencia_unica(tarefa: dict) -> int:
+    """A dependência no formato do modelo (um número, 0 = nenhuma).
+
+    O plano usa a lista "dependencias"; a maior delas é a etapa mais próxima.
+    """
+    dependencias = dependencias_da_tarefa(tarefa) or []
+    return max(dependencias) if dependencias else 0
+
+
+def _tarefa_para_o_modelo(tarefa: dict) -> dict:
+    """A tarefa no mesmo formato do JSON que o Planejador gera (campo "dependencia")."""
+    return {
+        "etapa": tarefa["etapa"],
+        "titulo": tarefa["titulo"],
+        "objetivo": tarefa["objetivo"],
+        "entregaveis": tarefa["entregaveis"],
+        "demonstracao": tarefa["demonstracao"],
+        "dependencia": _dependencia_unica(tarefa),
+        "story_points": tarefa["story_points"],
+    }
+
+
+def montar_plano_para_refazer(tarefas: list[dict], etapa: int) -> str:
+    """O PLANO do prompt: o que vem antes (pode usar) e depois (não usar nem repetir)."""
+    anteriores = [t for t in tarefas if t["etapa"] < etapa]
+    posteriores = [t for t in tarefas if t["etapa"] > etapa]
+
+    linhas = ["Etapas anteriores (já existem, pode usar):"]
+    linhas += [f"{t['etapa']}. {t['titulo']}: {t['entregaveis']}" for t in anteriores] or ["(nenhuma)"]
+    linhas += ["", f"Etapa a refazer: {etapa}", ""]
+    linhas += ["Etapas posteriores (ainda não existem, não use nem repita):"]
+    linhas += [f"{t['etapa']}. {t['titulo']}" for t in posteriores] or ["(nenhuma)"]
+    return "\n".join(linhas)
+
+
+def montar_prompt_refazer(projeto: str, prazo: str, tarefas: list[dict], etapa: int, feedback: str) -> str:
+    original = next(t for t in tarefas if t["etapa"] == etapa)
+    entrada = json.dumps({"projeto": projeto.strip(), "prazo": prazo}, ensure_ascii=False)
+    return PROMPT_PLANEJADOR_FEEDBACK.format(
+        entrada=entrada,
+        plano=montar_plano_para_refazer(tarefas, etapa),
+        etapa=json.dumps(_tarefa_para_o_modelo(original), ensure_ascii=False, indent=2),
+        feedback=feedback.strip(),
+    )
+
+
+def validar_etapa_refeita(resposta: str, original: dict) -> dict:
+    """Converte a resposta do modelo na nova versão da etapa, no formato do plano.
+
+    O número da etapa e as dependências vêm da etapa original: o modelo não muda
+    a posição da etapa, e as dependências que o usuário editou no card continuam.
+
+    Raises:
+        ErroPlanejador: a resposta não é uma tarefa válida.
+    """
+    try:
+        dados = json.loads(remover_bloco_markdown(resposta))
+        nova = Tarefa.model_validate(dados).model_dump()
+        for campo in CAMPOS_TEXTO:
+            if not nova[campo].strip():
+                raise ValueError(f"A nova versão da etapa veio com {campo} vazio.")
+    except (ValueError, ValidationError) as erro:
+        raise ErroPlanejador(f"Resposta inválida do Planejador: {erro}", resposta) from erro
+
+    nova["etapa"] = original["etapa"]
+    del nova["dependencia"]
+    for chave in ("dependencias", "dependencia"):
+        if chave in original:
+            nova[chave] = original[chave]
+    return com_lista_de_dependencias(nova)
+
+
 class AgentePlanejador:
     def __init__(self, rag=None):
         # O RAG pode ser injetado (testes). Sem ele, usa a base "planejador",
@@ -216,7 +304,60 @@ class AgentePlanejador:
                 novo = None
             if novo and len(problemas_do_plano(novo["tarefas"], projeto)) < len(problemas):
                 plano = novo
-        return {"tarefas": fundir_configuracao(plano["tarefas"])}
+        # A LLM dá uma dependência por etapa ("dependencia"); daqui em diante o
+        # plano usa a lista "dependencias", que o usuário pode editar no card.
+        tarefas = fundir_configuracao(plano["tarefas"])
+        return {"tarefas": [com_lista_de_dependencias(tarefa) for tarefa in tarefas]}
+
+    def refazer_etapa(
+        self,
+        projeto: str,
+        prazo: str,
+        tarefas: list[dict],
+        etapa: int,
+        feedback: str,
+        modelo: str | None = None,
+    ) -> dict:
+        """Gera uma nova versão de UMA etapa do plano a partir do comentário do usuário.
+
+        Args:
+            projeto: a descrição do projeto usada para planejar.
+            prazo: AAAA-MM-DD (só contexto, como no plano).
+            tarefas: o plano atual, no formato que `executar` devolve.
+            etapa: o número da etapa a refazer.
+            feedback: o que o usuário não gostou na etapa.
+
+        Returns:
+            A nova versão da etapa, no formato do plano (com "dependencias" da
+            etapa original). Os story points são o palpite do LLM.
+
+        Raises:
+            ValueError: entrada inválida.
+            ErroPlanejador: o modelo respondeu fora do contrato.
+            ErroLLM: a chamada ao modelo falhou.
+        """
+        if not isinstance(projeto, str) or not projeto.strip():
+            raise ValueError("Informe a descrição do projeto.")
+        if not isinstance(prazo, str) or not prazo.strip():
+            raise ValueError("Informe o prazo do projeto.")
+        if not isinstance(feedback, str) or not feedback.strip():
+            raise ValueError("Diga o que não ficou bom na etapa.")
+        if len(feedback.strip()) > MAX_FEEDBACK:
+            raise ValueError(f"O comentário pode ter até {MAX_FEEDBACK} caracteres.")
+        if not isinstance(tarefas, list) or not tarefas:
+            raise ValueError("O plano não tem etapas.")
+        try:
+            tarefas = sorted(tarefas, key=lambda t: t["etapa"])
+            original = next((t for t in tarefas if t["etapa"] == etapa), None)
+            if original is None:
+                raise ValueError(f"A etapa {etapa} não existe no plano.")
+            prompt = montar_prompt_refazer(projeto, prazo, tarefas, etapa, feedback)
+        except (KeyError, TypeError) as erro:
+            raise ValueError(f"O plano enviado está incompleto: falta {erro}.") from erro
+
+        opcoes = {"modelo": modelo} if modelo else {}
+        resposta = perguntar(prompt, formato=ESQUEMA_TAREFA, **opcoes)
+        return validar_etapa_refeita(resposta, original)
 
     def _validar(self, resposta: str) -> dict:
         """Converte a resposta da LLM em um plano que cumpre o contrato.

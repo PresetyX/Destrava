@@ -3,8 +3,8 @@
  * in destrava/core/models.py). Field names stay in Portuguese because that is what
  * the agents send; the mappers below translate to the frontend domain types.
  *
- * `descricao` and `local` are not in the backend contract yet. They are optional
- * here so the UI works today and picks them up as soon as the agents return them.
+ * Optional event fields are included when the Google Calendar response provides
+ * them; recurrence is absent on single events and recurring instances.
  */
 import type { CalendarEvent, CalendarEventInput } from "@/lib/types";
 import { ApiError } from "./http";
@@ -26,6 +26,7 @@ export interface EventDto {
   link?: string | null;
   descricao?: string | null;
   local?: string | null;
+  recurrence?: string[] | null;
   /** Goal of the AI plan this slot belongs to, if any. */
   meta?: string | null;
   /** Present (true) once the plan step was confirmed as done. */
@@ -48,6 +49,7 @@ export interface EventWriteDto {
   fim: string;
   descricao?: string;
   local?: string;
+  recurrence?: string[];
 }
 
 /** Who asked for the deletion: the user in the panel, or the AI clearing a plan. */
@@ -71,6 +73,7 @@ export function toCalendarEvent(dto: EventDto): CalendarEvent {
     start: dto.inicio,
     end: dto.fim,
     location: dto.local ?? "",
+    recurrence: dto.recurrence ?? undefined,
     link: dto.link ?? undefined,
     syncStatus: "synced",
     updatedAt: new Date().toISOString(),
@@ -87,6 +90,7 @@ export function toEventWriteDto(input: CalendarEventInput): EventWriteDto {
     fim: input.end,
     descricao: input.description,
     local: input.location,
+    recurrence: input.recurrence,
   };
 }
 

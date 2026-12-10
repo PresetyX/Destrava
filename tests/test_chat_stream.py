@@ -10,7 +10,7 @@ from starlette.requests import Request
 
 from destrava.agents.supervisor import AgenteSupervisor
 from destrava.core import config
-from backend.chat import _supervisor, router
+from backend.chat import ValoresCartao, _supervisor, router
 
 
 class SupervisorFalso:
@@ -43,8 +43,15 @@ def _conversar(cliente: TestClient, *mensagens: tuple[str, str]) -> list[dict]:
     return [json.loads(linha) for linha in resposta.text.splitlines() if linha.strip()]
 
 
-def _confirmar(cliente: TestClient, confirmado: bool = True) -> list[dict]:
-    resposta = cliente.post("/chat/confirmar", json={"confirmado": confirmado})
+def _confirmar(
+    cliente: TestClient,
+    confirmado: bool = True,
+    valores: dict | None = None,
+) -> list[dict]:
+    corpo = {"confirmado": confirmado}
+    if valores is not None:
+        corpo["valores"] = valores
+    resposta = cliente.post("/chat/confirmar", json=corpo)
     assert resposta.status_code == 200
     assert resposta.headers["content-type"].startswith("application/x-ndjson")
     return [json.loads(linha) for linha in resposta.text.splitlines() if linha.strip()]
@@ -52,6 +59,30 @@ def _confirmar(cliente: TestClient, confirmado: bool = True) -> list[dict]:
 
 def _texto(linhas: list[dict]) -> str:
     return "".join(linha["valor"] for linha in linhas if linha["tipo"] == "token")
+
+
+def test_valores_cartao_aceitam_configuracao_de_recorrencia():
+    valores = ValoresCartao.model_validate({
+        "inicio": "2026-12-12T10:00",
+        "fim": "2026-12-12T11:00",
+        "recurrence_config": {
+            "frequency": "WEEKLY",
+            "interval": 1,
+            "weekdays": ["SA", "SU"],
+            "until": "2027-01-30",
+        },
+    })
+
+    assert valores.model_dump(mode="json", exclude_none=True) == {
+        "inicio": "2026-12-12T10:00",
+        "fim": "2026-12-12T11:00",
+        "recurrence_config": {
+            "frequency": "WEEKLY",
+            "interval": 1,
+            "weekdays": ["SA", "SU"],
+            "until": "2027-01-30",
+        },
+    }
 
 
 def test_envia_ultima_mensagem_do_usuario_e_devolve_o_texto():
@@ -77,6 +108,128 @@ def test_evento_criado_vira_acao_agenda():
 
     acoes = [linha for linha in linhas if linha["tipo"] == "acao_agenda"]
     assert acoes == [{"tipo": "acao_agenda", "acao": "created", "evento": evento}]
+
+
+def test_eventos_criados_em_lote_viram_uma_acao_por_evento():
+    eventos = [
+        {"id": "evt-1", "titulo": "Teste", "inicio": "a", "fim": "b"},
+        {"id": "evt-2", "titulo": "Teste", "inicio": "c", "fim": "d"},
+    ]
+    linhas = _conversar(
+        _cliente(
+            SupervisorFalso(
+                {
+                    "status": "sucesso",
+                    "acao": "criar",
+                    "mensagem": "2 eventos criados.",
+                    "dados": {"eventos": eventos, "falhas": []},
+                }
+            )
+        ),
+        ("usuario", "Crie dois eventos"),
+    )
+
+    assert [
+        linha for linha in linhas if linha["tipo"] == "acao_agenda"
+    ] == [
+        {"tipo": "acao_agenda", "acao": "created", "evento": evento}
+        for evento in eventos
+    ]
+
+
+def test_confirmacao_do_chat_executa_lote_pendente(monkeypatch):
+    hoje = datetime.now(config.FUSO).date()
+    datas = [hoje + timedelta(days=2), hoje + timedelta(days=3)]
+    eventos = [
+        {
+            "titulo": "Teste",
+            "inicio": datetime.combine(dia, datetime.min.time(), tzinfo=config.FUSO)
+            .replace(hour=10)
+            .isoformat(),
+            "fim": datetime.combine(dia, datetime.min.time(), tzinfo=config.FUSO)
+            .replace(hour=11)
+            .isoformat(),
+        }
+        for dia in datas
+    ]
+    visualizador = MagicMock()
+    visualizador.executar_json.side_effect = lambda entrada, **kwargs: {
+        "status": "sucesso",
+        "dados": {
+            "livres": [{
+                "inicio": entrada["inicio"],
+                "fim": entrada["fim"],
+                "duracao_minutos": 60,
+            }]
+        },
+    }
+    criador = MagicMock()
+    criador.executar_json.side_effect = [
+        {
+            "status": "sucesso",
+            "dados": {"evento": {"id": f"evt-{i}", **evento}},
+        }
+        for i, evento in enumerate(eventos, start=1)
+    ]
+    supervisor = AgenteSupervisor(visualizador=visualizador, criador=criador)
+    monkeypatch.setattr(
+        "backend.chat.perguntar",
+        lambda *args, **kwargs: json.dumps({
+            "acao": "criar",
+            "dados": {"eventos": eventos},
+        }),
+    )
+    cliente = _cliente(supervisor)
+
+    previa = _conversar(
+        cliente,
+        ("usuario", f"Crie Teste em {datas[0]:%d/%m} e {datas[1]:%d/%m}, das 10h às 11h"),
+    )
+    primeira_forma = next(
+        linha["formulario"] for linha in previa if linha["tipo"] == "pedir_formulario"
+    )
+    assert primeira_forma["acao"] == "criar"
+    assert primeira_forma["inicio"] == eventos[0]["inicio"]
+    criador.executar_json.assert_not_called()
+
+    inicio_corrigido = datetime.combine(
+        datas[0], datetime.min.time(), tzinfo=config.FUSO
+    ).replace(hour=11).isoformat()
+    fim_corrigido = datetime.combine(
+        datas[0], datetime.min.time(), tzinfo=config.FUSO
+    ).replace(hour=12).isoformat()
+    proxima = _confirmar(
+        cliente, valores={"inicio": inicio_corrigido, "fim": fim_corrigido}
+    )
+    assert not [linha for linha in proxima if linha["tipo"] == "acao_agenda"]
+    segunda_forma = next(
+        linha["formulario"] for linha in proxima if linha["tipo"] == "pedir_formulario"
+    )
+    assert segunda_forma["inicio"] == eventos[1]["inicio"]
+    assert criador.executar_json.call_count == 1
+
+    linhas = _confirmar(cliente)
+    assert len([linha for linha in linhas if linha["tipo"] == "acao_agenda"]) == 2
+    assert criador.executar_json.call_count == 2
+
+
+def test_esclarecimento_emite_respostas_rapidas_para_botoes():
+    opcoes = ["Só esta ocorrência", "Todas as ocorrências", "Esta e as seguintes"]
+    linhas = _conversar(
+        _cliente(
+            SupervisorFalso(
+                {
+                    "status": "esclarecimento",
+                    "acao": "esclarecer",
+                    "mensagem": "Qual escopo deseja excluir?",
+                    "quick_replies": opcoes,
+                }
+            )
+        ),
+        ("usuario", "Exclua a reunião recorrente"),
+    )
+
+    assert {"tipo": "quick_replies", "opcoes": opcoes} in linhas
 
 
 def test_cronograma_parcial_envia_os_eventos_que_foram_criados():
@@ -249,25 +402,38 @@ def test_rota_chat_stream_encaminha_as_quatro_operacoes(monkeypatch):
         lambda prompt, formato=None, modelo=None: json.dumps(next(interpretacoes)),
     )
 
+    # Supervisor já criado (como no main.py), sem o cartão ligado: o chat liga.
+    assert supervisor.confirmar_visualizacao is False
     cliente = _cliente(supervisor)
 
-    vista = _conversar(cliente, ("usuario", "Quais horários estão livres amanhã?"))
+    previa_vista = _conversar(cliente, ("usuario", "Quais horários estão livres amanhã?"))
+    assert supervisor.confirmar_visualizacao is True
+    assert _texto(previa_vista).startswith("Vou verificar na sua agenda **quais horários estão livres**")
+    assert "Ainda não consultei" in _texto(previa_vista)
+    assert next(l for l in previa_vista if l["tipo"] == "pedir_formulario")["formulario"]["acao"] == "visualizar"
+    vista = _confirmar(cliente)
     assert "livres" in _texto(vista)
 
     previa_criacao = _conversar(cliente, ("usuario", "Crie estudo amanhã das 10h às 11h"))
-    assert _texto(previa_criacao).startswith("Confirma a criação")
+    assert _texto(previa_criacao).startswith("Vou criar **Estudo**")
+    cartao = next(linha for linha in previa_criacao if linha["tipo"] == "pedir_formulario")["formulario"]
+    assert cartao["acao"] == "criar" and cartao["inicio"] == inicio_evento.isoformat()
     criada = _confirmar(cliente)
     assert {"tipo": "acao_agenda", "acao": "created",
             "evento": criador.executar_json.return_value["dados"]["evento"]} in criada
 
-    previa_edicao = _conversar(cliente, ("usuario", "Mude a reunião de amanhã para a Biblioteca"))
-    assert _texto(previa_edicao).startswith("Confirma a edição")
+    busca_edicao = _conversar(cliente, ("usuario", "Mude a reunião de amanhã para a Biblioteca"))
+    assert _texto(busca_edicao).startswith("Para editar, primeiro preciso encontrar o evento **Reunião**")
+    previa_edicao = _confirmar(cliente)
+    assert _texto(previa_edicao).startswith("Vou editar **Reunião**")
     editada = _confirmar(cliente)
     assert {"tipo": "acao_agenda", "acao": "updated",
             "evento": editor.executar_json.return_value["dados"]["evento"]} in editada
 
-    previa_exclusao = _conversar(cliente, ("usuario", "Exclua a reunião de amanhã"))
-    assert _texto(previa_exclusao).startswith("Confirma a exclusão")
+    busca_exclusao = _conversar(cliente, ("usuario", "Exclua a reunião de amanhã"))
+    assert _texto(busca_exclusao).startswith("Para excluir, primeiro preciso encontrar o evento **Reunião**")
+    previa_exclusao = _confirmar(cliente)
+    assert _texto(previa_exclusao).startswith("Vou excluir **Reunião**")
     excluida = _confirmar(cliente)
     acao_exclusao = next(linha for linha in excluida if linha.get("acao") == "deleted")
     assert acao_exclusao["evento"]["id"] == evento_existente["id"]
@@ -297,10 +463,20 @@ def test_pergunta_pendente_nao_encerra_a_conversa():
     for resposta in (
         {"status": "confirmacao", "acao": "criar", "mensagem": "Confirma?"},
         {"status": "sucesso", "acao": "visualizar", "mensagem": "Você tem 2h livres."},
-        {"status": "esclarecimento", "acao": "esclarecer", "mensagem": "Qual horário?"},
     ):
         linhas = _conversar(_cliente(SupervisorFalso(resposta)), ("usuario", "x"))
         assert {"tipo": "fim_conversa"} not in linhas
+
+
+def test_falha_encerra_a_conversa_e_pede_um_novo_pedido_completo():
+    """O Supervisor não continua o pedido que falhou: a próxima mensagem começa do zero."""
+    for resposta in (
+        {"status": "esclarecimento", "acao": "esclarecer", "mensagem": "Qual horário?"},
+        {"status": "erro", "acao": "criar", "mensagem": "Não consegui consultar sua agenda."},
+    ):
+        linhas = _conversar(_cliente(SupervisorFalso(resposta)), ("usuario", "x"))
+        assert {"tipo": "fim_conversa"} in linhas
+        assert "envie um novo pedido completo, em uma única mensagem" in _texto(linhas)
 
 
 def test_reiniciar_esquece_as_confirmacoes_pendentes():
@@ -310,3 +486,56 @@ def test_reiniciar_esquece_as_confirmacoes_pendentes():
     resposta = _cliente(supervisor).post("/chat/reiniciar")
     assert resposta.status_code == 204
     assert supervisor.evento_pendente is None and supervisor.cronograma_pendente is None
+
+
+def test_texto_do_cartao_de_edicao_diz_o_escopo():
+    from backend.chat import texto_do_cartao
+
+    texto = texto_do_cartao({"acao": "editar", "evento": {"titulo": "Aula"}, "escopo_edicao": "todas"})
+
+    assert texto.startswith("Vou editar todas as ocorrências da série de **Aula**")
+
+
+def test_pergunta_de_escopo_com_botoes_nao_pede_novo_pedido():
+    linhas = _conversar(
+        _cliente(SupervisorFalso({
+            "status": "esclarecimento", "acao": "esclarecer",
+            "mensagem": "'Inglês' faz parte de uma série recorrente. Quais ocorrências você quer editar?",
+            "quick_replies": ["Só esta ocorrência", "Todas as ocorrências", "Esta e as seguintes"],
+        })),
+        ("usuario", "Mude o inglês de quinta"),
+    )
+
+    assert "novo pedido" not in _texto(linhas)
+    assert {"tipo": "fim_conversa"} not in linhas
+
+
+def test_primeiro_cartao_do_lote_avisa_quem_nao_foi_encontrado():
+    from backend.chat import texto_do_cartao
+
+    texto = texto_do_cartao({
+        "acao": "excluir", "evento": {"titulo": "Plantão"},
+        "lote": {"atual": 1, "total": 2},
+        "nao_encontrados": [{"titulo": "Plantão", "quando": "15/12", "motivo": "não encontrado nessa data"}],
+    })
+
+    assert texto.startswith("Não consegui encontrar:\n- Plantão (15/12): não encontrado nessa data")
+    assert "Sigo com os que encontrei, um de cada vez." in texto
+    assert "**Evento 1 de 2.** Vou excluir" in texto
+
+
+def test_evento_excluido_pelo_chat_sai_do_banco_local(monkeypatch):
+    import backend.chat as chat
+
+    removidos = []
+    monkeypatch.setattr(chat, "remover_eventos", removidos.extend)
+    linhas = _conversar(
+        _cliente(SupervisorFalso({
+            "status": "parcial", "acao": "excluir", "mensagem": "2 de 3 eventos excluídos.",
+            "dados": {"eventos": [{"id": "s1", "titulo": "Plantão"}, {"id": "s2", "titulo": "Plantão"}]},
+        })),
+        ("usuario", "Apague os plantões"),
+    )
+
+    assert [l["acao"] for l in linhas if l["tipo"] == "acao_agenda"] == ["deleted", "deleted"]
+    assert removidos == ["s1", "s2"]

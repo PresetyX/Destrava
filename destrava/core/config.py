@@ -128,6 +128,10 @@ MIN_FREE_SLOT_MINUTOS_PADRAO = 30
 MIN_FREE_SLOT_MINUTOS_MINIMO = 10
 MIN_FREE_SLOT_MINUTOS_MAXIMO = 240
 DURACAO_MINIMA_LIVRE = timedelta(minutes=MIN_FREE_SLOT_MINUTOS_PADRAO)
+# Horários fixos da conta ativa (aula, trabalho...), que não estão no Google
+# Agenda: [{"nome"?, "dias": [0-6], "inicio": "HH:MM", "fim": "HH:MM"}].
+# Vêm do perfil (backend/perfil.py); o Supervisor avisa quando um evento cai neles.
+HORARIOS_FIXOS: list[dict] = []
 # Eventos de dia inteiro (feriado, aniversário, viagem) sempre aparecem na lista.
 # False: não ocupam horário (não tiram horários livres nem geram conflitos).
 #        É o padrão do Google, que marca esses eventos como "disponível".

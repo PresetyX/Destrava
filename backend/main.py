@@ -4,7 +4,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -20,7 +20,12 @@ from backend.story_points import (
     criar_estimador,
     montar_texto,
 )
-from destrava.agents.planejador import AgentePlanejador, ErroPlanejador, PedidoNaoEntendido
+from destrava.agents.planejador import (
+    MAX_FEEDBACK,
+    AgentePlanejador,
+    ErroPlanejador,
+    PedidoNaoEntendido,
+)
 from destrava.agents.supervisor import AgenteSupervisor
 from destrava.tools.visualizar import AgenteVisualizar
 from destrava.core import config
@@ -198,6 +203,20 @@ def _prazo_do_texto(texto: str) -> str | None:
     return prazo.isoformat()
 
 
+def _prazo_informado(prazo: str) -> str:
+    """Prazo confirmado no formulário (AAAA-MM-DD). 422 se o formato for outro ou a data já passou."""
+    try:
+        data = date.fromisoformat(prazo)
+    except ValueError as erro:
+        raise HTTPException(status_code=422, detail="O prazo deve ser uma data no formato AAAA-MM-DD.") from erro
+    if data < datetime.now(config.FUSO).date():
+        raise HTTPException(
+            status_code=422,
+            detail=f"Esse prazo ({data:%d/%m/%Y}) já passou. Escolha uma data a partir de hoje.",
+        )
+    return data.isoformat()
+
+
 @app.post("/prazos/interpretar")
 def interpretar_prazo_do_texto(corpo: InterpretarPrazoRequest) -> dict[str, str | None]:
     """Lê o prazo de uma resposta como "até amanhã" ou "tenho uma semana"."""
@@ -236,6 +255,65 @@ def agendar_projeto(
         supervisor.evento_pendente = None
         return supervisor.preparar_agendamento(corpo.prazo, corpo.tarefas)
 
+def _validar_datas(dias: list[str] | None) -> list[str] | None:
+    """Datas AAAA-MM-DD dos dias ocupados o dia inteiro escolhidos no cartão."""
+    for dia in dias or []:
+        try:
+            if date.fromisoformat(dia).isoformat() != dia:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("Informe os dias no formato AAAA-MM-DD.") from None
+    return dias
+
+
+class AutorizarDiaInteiroRequest(BaseModel):
+    """Dias marcados como ocupados o dia inteiro que podem receber etapas.
+
+    confirmado=False respeita todos. confirmado=True libera os dias de ``dias``
+    (AAAA-MM-DD) ou, sem a lista, todos eles.
+    """
+    confirmado: bool
+    dias: list[str] | None = Field(default=None, max_length=366)
+
+    @field_validator("dias")
+    @classmethod
+    def validar_dias(cls, dias: list[str] | None) -> list[str] | None:
+        return _validar_datas(dias)
+
+
+@app.post("/projetos/agendar/autorizar-dia-inteiro")
+def autorizar_dia_inteiro(
+    corpo: AutorizarDiaInteiroRequest,
+    request: Request,
+) -> dict:
+
+    supervisor: AgenteSupervisor = request.app.state.supervisor
+
+    with _LOCK_AGENDAMENTO:
+        return supervisor.confirmar_autorizacao_dia_inteiro(
+            corpo.confirmado, corpo.dias
+        )
+
+
+class SimularDiaInteiroRequest(BaseModel):
+    dias: list[str] = Field(max_length=366)
+
+    @field_validator("dias")
+    @classmethod
+    def validar_dias(cls, dias: list[str]) -> list[str]:
+        return _validar_datas(dias)
+
+
+@app.post("/projetos/agendar/simular-dia-inteiro")
+def simular_dia_inteiro(
+    corpo: SimularDiaInteiroRequest,
+    request: Request,
+) -> dict:
+    """Prazo liberando só os dias marcados no cartão (não responde à pergunta)."""
+    supervisor: AgenteSupervisor = request.app.state.supervisor
+    with _LOCK_AGENDAMENTO:
+        return supervisor.simular_dias_inteiros(corpo.dias)
+
 
 @app.post("/projetos/agendar/confirmar")
 def confirmar_agendamento(
@@ -248,7 +326,10 @@ def confirmar_agendamento(
 
         dados = resultado.get("dados")
         eventos_criados = dados.get("eventos_criados", []) if isinstance(dados, dict) else []
-        projeto_id = uuid.uuid4().hex[:12] if eventos_criados else None
+        # O Supervisor já gravou o projeto em cada evento do Google; o banco local usa o mesmo.
+        projeto_id = (dados.get("projeto_id") if isinstance(dados, dict) else None) or (
+            uuid.uuid4().hex[:12] if eventos_criados else None
+        )
         salvar_storypoints_eventos(eventos_criados, projeto_id=projeto_id)
         return resultado
 
@@ -288,7 +369,9 @@ def criar_projeto(
     projeto: ProjetoRequest,
     request: Request,
 ) -> dict[str, object]:
-    prazo = projeto.prazo or _prazo_do_texto(projeto.texto)
+    # O frontend sempre manda o prazo confirmado no formulário; sem ele (outros
+    # clientes da API), o prazo é lido do texto.
+    prazo = _prazo_informado(projeto.prazo) if projeto.prazo else _prazo_do_texto(projeto.texto)
     # Sem prazo, planeja com um provisório (30 dias): o prazo só dá contexto ao
     # Planejador, e é ele quem diz se o texto é mesmo um projeto.
     prazo_planejamento = prazo or (datetime.now(config.FUSO).date() + timedelta(days=30)).isoformat()
@@ -355,8 +438,65 @@ def criar_projeto(
     return resposta
 
 
+class ReplanejarEtapaRequest(BaseModel):
+    """Pedido para refazer UMA etapa de um plano que ainda não foi agendado."""
+
+    # O texto do projeto, o prazo e o plano atual vêm do cartão: o backend não
+    # guarda o plano entre um pedido e outro.
+    texto: str
+    prazo: str
+    tarefas: list[dict[str, Any]] = Field(min_length=1)
+    etapa: StrictInt
+    # O que o usuário não gostou na etapa.
+    feedback: str = Field(max_length=MAX_FEEDBACK)
+    modelo: str | None = None
+
+    @field_validator("texto", "feedback")
+    @classmethod
+    def validar_texto(cls, texto: str) -> str:
+        texto = texto.strip()
+        if not texto:
+            raise ValueError("O texto não pode ser vazio.")
+        return texto
+
+
+@app.post("/projetos/etapas/replanejar")
+def replanejar_etapa(corpo: ReplanejarEtapaRequest, request: Request) -> dict[str, object]:
+    """Gera uma nova versão de uma etapa a partir do comentário do usuário.
+
+    Devolve só a etapa nova ({"tarefa": {...}}), com o mesmo número e as mesmas
+    dependências da original, e os story points da rede neural, como em POST
+    /projetos. Quem chama troca a etapa no plano.
+    """
+    print(f"Replanejando a etapa {corpo.etapa}: {corpo.feedback}")
+    planejador: AgentePlanejador = request.app.state.planejador
+    try:
+        opcoes = {"modelo": modelo_ollama(corpo.modelo)} if corpo.modelo else {}
+        tarefa = planejador.refazer_etapa(
+            corpo.texto, corpo.prazo, corpo.tarefas, corpo.etapa, corpo.feedback, **opcoes
+        )
+    except ErroPlanejador as erro:
+        raise HTTPException(status_code=502, detail=str(erro)) from erro
+    except ValueError as erro:
+        raise HTTPException(status_code=422, detail=str(erro)) from erro
+    except Exception as erro:
+        raise HTTPException(
+            status_code=503,
+            detail=f"O planejador não está disponível: {erro}",
+        ) from erro
+
+    predictor: EstimadorStoryPoints = request.app.state.story_points_predictor
+    try:
+        tarefa["story_points"] = predictor.prever_lote([tarefa])[0]
+    except ErroStoryPoints as erro:
+        raise HTTPException(status_code=503, detail=str(erro)) from erro
+    tarefa["tempo_estimado_minutos"] = minutos_de_trabalho(tarefa)
+    print(json.dumps(tarefa, ensure_ascii=False, indent=2))
+    return {"tarefa": tarefa}
+
+
 def _registrar_observacao(minutos_por_story_point: float) -> None:
-    """Soma uma tarefa real à média de minutos por story point."""
+    """Soma uma tarefa real à média de minutos por story point e passa a usá-la."""
     global media_minutos_por_story_point, _quantidade_observacoes_media
     with _LOCK_HISTORICO:
         total_observacoes = _quantidade_observacoes_media + 1
@@ -366,8 +506,12 @@ def _registrar_observacao(minutos_por_story_point: float) -> None:
         ) / total_observacoes
         _quantidade_observacoes_media = total_observacoes
         _salvar_historico()
+        # A média da conta ativa passa a valer: story points -> minutos no
+        # planejamento, no replanejamento e no encaixe (pomodoro).
+        media_da_conta = perfil.registrar_tempo_real(minutos_por_story_point)
 
-    print(f"Nova média de minutos por story point: {media_minutos_por_story_point:.2f}")
+    print(f"Nova média de minutos por story point: {media_da_conta:.2f} "
+          f"(agora {perfil.pomodoro.MINUTOS_POR_STORY_POINT} min por story point)")
 
 
 # Usada também ao concluir uma etapa no painel (backend/calendario.py).
@@ -448,7 +592,10 @@ def listar_perguntas_calibracao() -> dict[str, object]:
 def registrar_respostas_calibracao(
     respostas: list[StrictInt | None],
 ) -> dict[str, str]:
-    """Respostas das perguntas de calibração: minutos de cada tarefa, ou null (pulou).
+    """Respostas das perguntas de calibração: minutos de cada tarefa, ou null ("Não sei").
+
+    "Não sei" usa o padrão do dataset (story points da tarefa x 60 min); não há
+    mínimo de respostas.
 
     A média de minutos por story point vira o tempo de cada story point da
     conta ativa (pomodoro.MINUTOS_POR_STORY_POINT) e fica salva no perfil.

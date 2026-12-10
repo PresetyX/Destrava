@@ -6,11 +6,36 @@ Todas as datas são datetime com fuso horário (config.FUSO).
 """
 
 from datetime import datetime, timedelta
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from destrava.core import config
+
+
+def validar_recurrence(linhas: list[str] | None) -> list[str] | None:
+    """Valida as linhas aceitas pelo campo recurrence da API do Calendar."""
+    if linhas is None:
+        return None
+
+    linhas_validadas = []
+    for linha in linhas:
+        if "\r" in linha or "\n" in linha:
+            raise ValueError("Cada linha de recorrência deve ser uma linha RFC 5545 válida.")
+        linha = linha.strip()
+        if not linha or ":" not in linha:
+            raise ValueError("Cada linha de recorrência deve ser uma linha RFC 5545 válida.")
+        propriedade = re.split(r"[:;]", linha, maxsplit=1)[0].upper()
+        if propriedade in ("DTSTART", "DTEND"):
+            raise ValueError("DTSTART e DTEND não são permitidos na recorrência.")
+        if propriedade not in ("RRULE", "EXRULE", "RDATE", "EXDATE"):
+            raise ValueError(
+                "A recorrência deve conter linhas RRULE, EXRULE, RDATE ou EXDATE."
+            )
+        linhas_validadas.append(linha)
+    return linhas_validadas
+
 
 class Bloco(BaseModel):
     """Um intervalo de tempo da agenda: um evento, um evento de dia inteiro ou o sono."""
@@ -20,6 +45,9 @@ class Bloco(BaseModel):
     inicio: datetime
     fim: datetime
     tipo: Literal["sono", "evento", "dia_inteiro", "manual"] = "evento"
+    recurring_event_id: str | None = None
+    original_start_time: str | None = None
+    transparencia: Literal["opaque", "transparent"] | None = None
 
 
 class HorarioLivre(BaseModel):
@@ -79,8 +107,12 @@ class PedidoCriacao(BaseModel):
     fim: datetime
     descricao: str | None = None
     local: str | None = None
+    recurrence: list[str] | None = None
     # Meta do plano da IA a que o evento pertence (fica em extendedProperties).
     meta: str | None = None
+    # Projeto a que a etapa pertence (fica em extendedProperties): todas as
+    # sessões de um mesmo plano agendado levam o mesmo código.
+    projeto_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
     @field_validator("titulo", mode="before")
     @classmethod
@@ -102,6 +134,11 @@ class PedidoCriacao(BaseModel):
         if valor.tzinfo is None:
             return valor.replace(tzinfo=config.FUSO)
         return valor.astimezone(config.FUSO)
+
+    @field_validator("recurrence")
+    @classmethod
+    def _recorrencia_valida(cls, valor: list[str] | None) -> list[str] | None:
+        return validar_recurrence(valor)
 
     @model_validator(mode="after")
     def _horarios_coerentes(self):

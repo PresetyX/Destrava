@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { CalendarAction, CalendarEvent, CalendarEventInput } from "@/lib/types";
+import type { CalendarAction, CalendarEvent, CalendarEventInput, TaskAchievement } from "@/lib/types";
 import { calendarService } from "@/services/calendar-service";
 import type { DeleteEventPayload } from "@/services/contracts";
 import { ApiError } from "@/services/http";
@@ -18,7 +18,8 @@ interface CalendarState {
   /** Sends the payload the user confirmed in the delete modal, unchanged. */
   deleteEvent: (payload: DeleteEventPayload) => Promise<void>;
   /** The student confirmed a plan step as done. */
-  completeEvent: (id: string, spentMinutes: number) => Promise<void>;
+  /** Resolves with what the congratulations screen shows. */
+  completeEvent: (id: string, spentMinutes: number) => Promise<TaskAchievement>;
   reset: () => void;
 }
 
@@ -92,8 +93,9 @@ export const useCalendarStore = create<CalendarState>()((set, get) => ({
 
   async completeEvent(id, spentMinutes) {
     try {
-      const saved = await calendarService.completeEvent(id, spentMinutes);
+      const { event: saved, achievement } = await calendarService.completeEvent(id, spentMinutes);
       set((state) => ({ events: { ...state.events, [saved.id]: saved } }));
+      return achievement;
     } catch (error) {
       throw new Error(toMessage(error, "Não foi possível marcar a tarefa como concluída."));
     }

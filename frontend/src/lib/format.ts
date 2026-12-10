@@ -81,3 +81,19 @@ export function formatMinutes(total: number): string {
   if (hours === 0) return `${minutes} min`;
   return minutes === 0 ? `${hours} h` : `${hours} h ${minutes} min`;
 }
+
+/**
+ * Google Calendar link opened in the Destrava account.
+ * Without authuser, Google opens the link in the browser's default account
+ * (the first one signed in) and may not find the event.
+ */
+export function googleCalendarLink(link: string, email?: string | null): string {
+  if (!email) return link;
+  try {
+    const url = new URL(link);
+    url.searchParams.set("authuser", email);
+    return url.toString();
+  } catch {
+    return link;
+  }
+}

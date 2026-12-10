@@ -12,6 +12,7 @@ interface FormValues {
   title: string;
   description: string;
   location: string;
+  recurrence: string;
   date: string;
   startTime: string;
   endTime: string;
@@ -35,6 +36,7 @@ function defaultValues(): FormValues {
     title: "",
     description: "",
     location: "",
+    recurrence: "",
     date: toDateInputValue(start.toISOString()),
     startTime: toTimeInputValue(start.toISOString()),
     // An event starting at 23:00 would end "before" it starts on the same day.
@@ -72,6 +74,7 @@ export function EventForm({ event, onCancel, onSaved }: EventFormProps) {
           title: event.title,
           description: event.description,
           location: event.location,
+          recurrence: event.recurrence?.join("\n") ?? "",
           date: toDateInputValue(event.start),
           startTime: toTimeInputValue(event.start),
           endTime: toTimeInputValue(event.end),
@@ -96,6 +99,10 @@ export function EventForm({ event, onCancel, onSaved }: EventFormProps) {
       title: values.title.trim(),
       description: values.description.trim(),
       location: values.location.trim(),
+      recurrence: (() => {
+        const linhas = values.recurrence.split(/\r?\n/).map((linha) => linha.trim()).filter(Boolean);
+        return linhas.length || event?.recurrence ? linhas : undefined;
+      })(),
       start: fromInputValues(values.date, values.startTime),
       end: fromInputValues(values.date, values.endTime),
     };
@@ -208,6 +215,24 @@ export function EventForm({ event, onCancel, onSaved }: EventFormProps) {
             placeholder="Endereço ou link da chamada"
             className="field"
           />
+        )}
+      </Field>
+
+      <Field id={`${formId}-recurrence`} label="Recorrência (opcional)">
+        {(props) => (
+          <>
+            <textarea
+              {...props}
+              value={values.recurrence}
+              onChange={(e) => set("recurrence")(e.target.value)}
+              rows={2}
+              placeholder="RRULE:FREQ=WEEKLY;BYDAY=MO"
+              className="field resize-y font-mono text-xs"
+            />
+            <p className="mt-1.5 text-xs leading-relaxed text-muted">
+              Uma linha RFC 5545 por regra (RRULE, EXRULE, RDATE ou EXDATE).
+            </p>
+          </>
         )}
       </Field>
 

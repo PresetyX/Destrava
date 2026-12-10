@@ -13,8 +13,8 @@ O que entra e o que sai, para o supervisor saber como chamá-lo. O formato compl
 
 | | |
 |---|---|
-| **Entrada** | JSON (`dict` ou string): `{"titulo": "...", "inicio": "...", "fim": "..."}` (ISO 8601; sem fuso vale `config.FUSO`). Opcionais: `descricao`, `local` e `meta` (meta do plano, gravada em `extendedProperties.private.meta`) |
-| **Saída** | JSON no mesmo formato do visualizar: `{"status", "acao", "periodo", "dados", "fluxo", "erro"}`, com `dados` = `{"evento": {"id", "titulo", "inicio", "fim", "link"}}` e, se enviados, `descricao`, `local` e `meta` |
+| **Entrada** | JSON (`dict` ou string): `{"titulo": "...", "inicio": "...", "fim": "..."}` (ISO 8601; sem fuso vale `config.FUSO`). Opcionais: `descricao`, `local`, `meta` (gravada em `extendedProperties.private.meta`) e `recurrence` (linhas RFC 5545) |
+| **Saída** | JSON no mesmo formato do visualizar: `{"status", "acao", "periodo", "dados", "fluxo", "erro"}`, com `dados.evento` e, para evento recorrente, `recurrence` |
 | **Função de entrada** | `AgenteCriar().executar_json(entrada) -> dict` |
 
 O `executar_json` recebe **um único parâmetro**, `entrada`. Não há parâmetro de confirmação: quem precisa confirmar com o usuário (o Supervisor, por exemplo) deve fazer isso **antes** de chamar o agente.
@@ -76,6 +76,7 @@ Regras do fluxo:
 
 - `titulo` obrigatório (espaços nas pontas são removidos).
 - `inicio` e `fim` obrigatórios, com `inicio` anterior ao `fim`.
+- `recurrence` opcional: lista de linhas `RRULE`, `EXRULE`, `RDATE` ou `EXDATE`. `DTSTART` e `DTEND` não são permitidos; omita o campo para evento único.
 - Não cria evento no passado.
 - Datas sem fuso valem no horário de `config.FUSO`.
 - Pedido inválido não chama o Google: devolve `status: "erro"`.
@@ -95,7 +96,7 @@ Sem Google: `python -m pytest tests/` (o Google é simulado).
 Com o Google real (precisa do `credentials.json` na raiz): `python cli.py`, escolha o agente `2` e cole, por exemplo:
 
 ```
-{"titulo": "Dentista", "inicio": "2026-11-15T15:00", "fim": "2026-11-15T16:00"}
+{"titulo": "Dentista", "inicio": "2026-11-15T15:00", "fim": "2026-11-15T16:00", "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO"]}
 ```
 
 Ou, com confirmação antes de criar: `python -m scripts.teste_criar_real`.
