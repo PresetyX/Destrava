@@ -1810,7 +1810,8 @@ def test_visualizar_eventos_inclui_os_horarios_fixos_do_destrava(monkeypatch):
 
 
 def test_visualizar_so_com_horario_fixo_nao_diz_que_esta_vazio(monkeypatch):
-    inicio = datetime.combine(date.today() + timedelta(days=1), time(0), tzinfo=config.FUSO)
+    amanha = datetime.now(config.FUSO).date() + timedelta(days=1)
+    inicio = datetime.combine(amanha, time(0), tzinfo=config.FUSO)
     monkeypatch.setattr(config, "HORARIOS_FIXOS", [
         {"nome": "Trabalho", "dias": [inicio.weekday()], "inicio": "08:00", "fim": "12:00"},
     ])
@@ -2034,3 +2035,101 @@ def test_lote_com_agenda_indisponivel_nao_faz_nada():
 
     assert resposta["status"] == "erro"
     assert supervisor.lote_pendente is None
+
+
+def _supervisor_criando(evento):
+    criador = simular_criador()
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        criador=criador,
+        consultar_llm=simular_llm("criar", evento),
+    )
+    return supervisor
+
+
+def test_recorrencia_mensal_sem_data_inicial_comeca_no_proximo_dia_pedido():
+    hoje = datetime.now(config.FUSO).date()
+    alvo = hoje + timedelta(days=5)
+    limite = hoje + timedelta(days=120)
+    inicio = datetime.combine(alvo, time(9), tzinfo=config.FUSO)
+    supervisor = _supervisor_criando({
+        "titulo": "Pagar contas",
+        "inicio": inicio.isoformat(),
+        "fim": (inicio + timedelta(hours=1)).isoformat(),
+        "recurrence": [f"RRULE:FREQ=MONTHLY;BYMONTHDAY={alvo.day}"],
+    })
+
+    resposta = supervisor.executar(
+        f"Crie pagar contas todo dia {alvo.day} do mês das 9h às 10h até {limite:%d/%m/%Y}"
+    )
+
+    assert resposta["status"] == "confirmacao", resposta["mensagem"]
+    assert datetime.fromisoformat(resposta["formulario"]["inicio"]).date() == alvo
+
+
+def test_recorrencia_mensal_sem_dia_na_regra_mantem_o_dia_do_modelo():
+    hoje = datetime.now(config.FUSO).date()
+    alvo = hoje + timedelta(days=5)
+    inicio = datetime.combine(alvo, time(9), tzinfo=config.FUSO)
+    supervisor = _supervisor_criando({
+        "titulo": "Pagar contas",
+        "inicio": inicio.isoformat(),
+        "fim": (inicio + timedelta(hours=1)).isoformat(),
+        "recurrence": ["RRULE:FREQ=MONTHLY"],
+    })
+
+    resposta = supervisor.executar(
+        f"Crie pagar contas todo mês das 9h às 10h até {hoje + timedelta(days=120):%d/%m/%Y}"
+    )
+
+    assert resposta["status"] == "confirmacao", resposta["mensagem"]
+    assert datetime.fromisoformat(resposta["formulario"]["inicio"]).date() == alvo
+
+
+def test_recorrencia_semanal_com_horario_de_hoje_ja_passado_comeca_na_proxima_semana(monkeypatch):
+    hoje = datetime.now(config.FUSO).date()
+
+    class DataFixa(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.combine(hoje, time(23, 0), tzinfo=tz or config.FUSO)
+
+    monkeypatch.setattr("destrava.agents.supervisor.datetime", DataFixa)
+    codigo = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"][hoje.weekday()]
+    inicio = datetime.combine(hoje, time(6), tzinfo=config.FUSO)
+    supervisor = _supervisor_criando({
+        "titulo": "Corrida",
+        "inicio": inicio.isoformat(),
+        "fim": (inicio + timedelta(hours=1)).isoformat(),
+        "recurrence": [f"RRULE:FREQ=WEEKLY;BYDAY={codigo}"],
+    })
+
+    resposta = supervisor.executar(
+        f"Crie corrida toda semana neste dia das 6h às 7h até {hoje + timedelta(days=60):%d/%m/%Y}"
+    )
+
+    assert resposta["status"] == "confirmacao", resposta["mensagem"]
+    assert datetime.fromisoformat(resposta["formulario"]["inicio"]).date() == hoje + timedelta(days=7)
+
+
+def test_regra_da_llm_com_duracao_sem_data_final_pede_a_data():
+    hoje = datetime.now(config.FUSO).date()
+    terca = hoje + timedelta(days=(1 - hoje.weekday()) % 7 or 7)
+    inicio = datetime.combine(terca, time(6), tzinfo=config.FUSO)
+    criador = simular_criador()
+    supervisor = AgenteSupervisor(
+        visualizador=simular_visualizador(),
+        criador=criador,
+        consultar_llm=simular_llm("criar", {
+            "titulo": "Corrida",
+            "inicio": inicio.isoformat(),
+            "fim": (inicio + timedelta(hours=1)).isoformat(),
+            "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=TU"],
+        }),
+    )
+
+    resposta = supervisor.executar("Crie corrida toda terça das 6h às 7h por 3 semanas")
+
+    assert resposta["status"] == "esclarecimento"
+    assert "data final específica" in resposta["mensagem"]
+    criador.executar_json.assert_not_called()

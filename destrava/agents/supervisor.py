@@ -367,6 +367,22 @@ def _duracao_diaria_em_dias(texto: str) -> int | None:
     return quantidade * (7 if duracao.group(2).startswith("semana") else 1)
 
 
+_PECA_DATA_FINAL = (
+    "Para limitar a recorrência, informe uma data final específica "
+    "(por exemplo, 'até 31/03/2027')."
+)
+
+
+def _duracao_sem_data_final(texto_normalizado: str) -> bool:
+    """O pedido limita a série por duração ("por 3 semanas") em vez de uma data."""
+    return bool(re.search(
+        r"\b(?:por|durante|pelos?\s+proximos?|nos?\s+proximos?)\s+"
+        r"(?:\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s+"
+        r"(?:dias?|semanas?|meses?|anos?|trimestres?|ocorrencias?|vezes)\b",
+        texto_normalizado,
+    ))
+
+
 def _data_limite_recurrencia(
     texto: str, data_inicio: date, permitir_duracao_diaria: bool = False
 ) -> tuple[date | None, str | None]:
@@ -589,16 +605,8 @@ def _interpretar_recurrence(
     )
     if erro_limite:
         return None, None, erro_limite
-    if data_limite is None and re.search(
-        r"\b(?:por|durante|pelos?\s+proximos?|nos?\s+proximos?)\s+"
-        r"(?:\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s+"
-        r"(?:dias?|semanas?|meses?|anos?|trimestres?|ocorrencias?|vezes)\b",
-        agenda,
-    ):
-        return None, None, (
-            "Para limitar a recorrência, informe uma data final específica "
-            "(por exemplo, 'até 31/03/2027')."
-        )
+    if data_limite is None and _duracao_sem_data_final(agenda):
+        return None, None, _PECA_DATA_FINAL
 
     partes = [f"FREQ={frequencia}"]
     if passo > 1:
@@ -682,6 +690,65 @@ def _primeiro_inicio_recurrencia_diaria_futura(
     novo_inicio = inicio + timedelta(days=ciclos * intervalo)
     deslocamento = novo_inicio - inicio
     return novo_inicio, fim + deslocamento
+
+
+def _componentes_rrule(recurrence: list[str]) -> dict[str, str]:
+    regra = next(
+        (linha.partition(":")[2] for linha in recurrence if linha.upper().startswith("RRULE:")),
+        "",
+    )
+    return {
+        chave.upper(): valor
+        for chave, _, valor in (parte.partition("=") for parte in regra.split(";"))
+        if chave and valor
+    }
+
+
+def _com_dia_mensal(recurrence: list[str], dia: int) -> list[str]:
+    """Regra mensal sem BYMONTHDAY: fixa o dia pedido antes de mudar o início.
+
+    Sem isso, mover o início para hoje mudaria também o dia do mês da série.
+    """
+    componentes = _componentes_rrule(recurrence)
+    if componentes.get("FREQ", "").upper() != "MONTHLY" or "BYMONTHDAY" in componentes:
+        return recurrence
+    return [
+        f"{linha};BYMONTHDAY={dia}" if linha.upper().startswith("RRULE:") else linha
+        for linha in recurrence
+    ]
+
+
+def _primeiro_inicio_futuro(
+    inicio: datetime, fim: datetime, recurrence: list[str], agora: datetime
+) -> tuple[datetime, datetime]:
+    """Leva o início de uma série semanal ou mensal à primeira ocorrência futura.
+
+    Ex.: "todo dia 10 do mês das 9h às 10h" pedido em 08/12 começa em 10/12;
+    "toda terça às 6h" pedido numa terça às 15h começa na terça seguinte.
+    """
+    componentes = _componentes_rrule(recurrence)
+    frequencia = componentes.get("FREQ", "").upper()
+    if frequencia == "WEEKLY" and componentes.get("BYDAY"):
+        codigos = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+        dias = {codigos.index(codigo[-2:]) for codigo in componentes["BYDAY"].upper().split(",")
+                if codigo[-2:] in codigos}
+        coincide = lambda dia: dia.weekday() in dias  # noqa: E731
+    elif frequencia == "MONTHLY":
+        try:
+            dias = {int(dia) for dia in componentes.get("BYMONTHDAY", str(inicio.day)).split(",")}
+        except ValueError:
+            return inicio, fim
+        coincide = lambda dia: dia.day in dias  # noqa: E731
+    else:
+        return inicio, fim
+    if not dias:
+        return inicio, fim
+    agora = agora.astimezone(inicio.tzinfo) if inicio.tzinfo else agora.replace(tzinfo=None)
+    for avanco in range(0, 400):
+        candidato = inicio + timedelta(days=avanco)
+        if coincide(candidato.date()) and candidato > agora:
+            return candidato, fim + timedelta(days=avanco)
+    return inicio, fim
 
 
 def _validar_e_resumir_recurrence(
@@ -2341,6 +2408,9 @@ class AgenteSupervisor:
                     try:
                         inicio_modelo = datetime.fromisoformat(item["inicio"])
                         fim_modelo = datetime.fromisoformat(item["fim"])
+                        if isinstance(recurrence_bruta, list):
+                            recurrence_bruta = _com_dia_mensal(recurrence_bruta, inicio_modelo.day)
+                            item = {**item, "recurrence": recurrence_bruta}
                         deslocamento_data = data_inicio_pedida - inicio_modelo.date()
                         if deslocamento_data:
                             item = {
@@ -2403,6 +2473,18 @@ class AgenteSupervisor:
                             **item,
                             "inicio": inicio_diario.isoformat(),
                             "fim": fim_diario.isoformat(),
+                        }
+                    inicio_futuro, fim_futuro = _primeiro_inicio_futuro(
+                        datetime.fromisoformat(item["inicio"]),
+                        datetime.fromisoformat(item["fim"]),
+                        recurrence_bruta,
+                        datetime.now(config.FUSO),
+                    )
+                    if inicio_futuro != datetime.fromisoformat(item["inicio"]):
+                        item = {
+                            **item,
+                            "inicio": inicio_futuro.isoformat(),
+                            "fim": fim_futuro.isoformat(),
                         }
                 except (KeyError, TypeError, ValueError):
                     return {
@@ -2469,6 +2551,16 @@ class AgenteSupervisor:
                             "status": "esclarecimento",
                             "acao": "esclarecer",
                             "mensagem": erro_limite,
+                        }
+                    # Regra vinda pronta da LLM: a mesma checagem do caminho em que o
+                    # código interpreta a recorrência ("toda terça por 3 semanas").
+                    if data_limite_solicitada is None and _duracao_sem_data_final(
+                        _normalizar(pedido)
+                    ):
+                        return {
+                            "status": "esclarecimento",
+                            "acao": "esclarecer",
+                            "mensagem": _PECA_DATA_FINAL,
                         }
                     recurrence_modelo, _, erro_recurrence = (
                         _validar_e_resumir_recurrence(
