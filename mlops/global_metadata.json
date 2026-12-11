@@ -1,9 +1,9 @@
 {
-  "total_amostras": 20503,
+  "total_amostras": 20515,
   "amostras_ultimo_treino": 20497,
   "modelo_ativo": true,
   "ultimo_treino_em": null,
-  "atualizado_em": "2026-12-03T17:28:18.981536+00:00",
+  "atualizado_em": "2026-12-11T18:51:54.174001+00:00",
   "embedding_model": "BAAI/bge-m3",
   "max_seq_len": 512,
   "max_chars": 4000,

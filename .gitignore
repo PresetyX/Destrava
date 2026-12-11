@@ -8,6 +8,8 @@ token*.json
 # Banco SQLite local
 data/
 *.sqlite3
+mlops/mlflow.db
+mlruns/
 
 # Ambiente virtual
 .venv/
