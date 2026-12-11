@@ -330,6 +330,9 @@ def treinar_modelo_usuario(
             features = (reduced - scaler_mean) / scaler_scale
 
         model = _carregar_mlp_do_checkpoint(global_artifact)
+        model.eval()
+        with torch.no_grad():
+            previsoes_global = torch.expm1(model(features.float())).cpu().numpy().reshape(-1)
         optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
         loss_fn = torch.nn.SmoothL1Loss(beta=0.5)
 
@@ -337,10 +340,11 @@ def treinar_modelo_usuario(
         dataset = TensorDataset(features.float(), y_log)
         loader = DataLoader(dataset, batch_size=min(BATCH_SIZE_FINETUNING, len(dataset)), shuffle=True)
 
-        from mlops.tracking import configurar_mlflow
+        from mlops.tracking import calcular_metricas_story_points, configurar_mlflow
 
         mlflow = configurar_mlflow("treino-especializado")
         with mlflow.start_run(run_name="rede-especializada"):
+            mlflow.set_tag("avaliacao", "in-sample")
             id_rastreio = hashlib.sha256(uid.encode("utf-8")).hexdigest()[:16]
             mlflow.set_tag("user_id", id_rastreio)
             mlflow.log_params({
@@ -352,6 +356,11 @@ def treinar_modelo_usuario(
                 "amostras": len(textos),
                 "projetos": int(metadata.get("total_projetos") or 0),
             })
+            mlflow.log_metrics(
+                calcular_metricas_story_points(
+                    targets, previsoes_global, prefixo="rede_global_"
+                )
+            )
             model.train()
             for epoca in range(max(1, epochs)):
                 erro_total = 0.0
@@ -366,6 +375,17 @@ def treinar_modelo_usuario(
                 )
 
             model.eval()
+            with torch.no_grad():
+                previsoes_especializadas = (
+                    torch.expm1(model(features.float())).cpu().numpy().reshape(-1)
+                )
+            mlflow.log_metrics(
+                calcular_metricas_story_points(
+                    targets,
+                    previsoes_especializadas,
+                    prefixo="rede_especializada_",
+                )
+            )
             checkpoint = {
                 **global_artifact,
                 "model_state_dict": {

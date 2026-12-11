@@ -20503,3 +20503,217 @@ Planejamento. Definir o escopo do projeto.. Documento de escopo.. Resumo das fun
 Implementação. Definir o escopo do projeto.. Documento de escopo.. Resumo das funcionalidades.,21,2026-12-03T16:44:55.742622+00:00
 Cadastro. o. e. d,5,2026-12-03T17:02:09.480508+00:00
 Cadastro. Permitir criar contas. Endpoint de cadastro. Criar uma conta e entrar,5,2026-12-03T17:02:10.851260+00:00
+"Cadastro e Login de Usuário - Parte 2/3 (Pomodoro). Etapa 1 — Cadastro e Login de Usuário
+Objetivo: Estabelecer o ambiente completo do aplicativo, permitindo que o usuário se cadastre e faça login com sucesso.
+Entregáveis: Configuração do ambiente React Native e Node.js, esquema do banco de dados PostgreSQL para usuários, rota de cadastro (POST), rota de login (POST), tela de cadastro e tela de login.
+Demonstração: cadastrar um novo usuário, sair da tela e entrar com as credenciais criadas, e verificar se o usuário é autenticado e consegue acessar a tela principal do aplicativo.
+Dependência: Nenhuma.
+Trabalho estimado: 325 minutos.
+Parte 2/3: 225 minutos de trabalho nesta parte.
+Restante da etapa após esta parte: 64 minutos.
+
+Técnica Pomodoro: ciclos de até 25 minutos de foco com pausas.
+Destrava - Tecnica Pomodoro
+Trabalho efetivo: 225 minutos | Pausas: 60 minutos
+Ciclos:
+08:30-08:55 | Foco
+08:55-09:00 | Pausa curta
+09:00-09:25 | Foco
+09:25-09:30 | Pausa curta
+09:30-09:55 | Foco
+09:55-10:00 | Pausa curta
+10:00-10:25 | Foco
+10:25-10:40 | Pausa longa
+10:40-11:05 | Foco
+11:05-11:10 | Pausa curta
+11:10-11:35 | Foco
+11:35-11:40 | Pausa curta
+11:40-12:05 | Foco
+12:05-12:10 | Pausa curta
+12:10-12:35 | Foco
+12:35-12:50 | Pausa longa
+12:50-13:15 | Foco",2,2026-12-11T18:17:39.275335+00:00
+"Implementar autenticação. Etapa 1
+Objetivo: Proteger rotas com JWT",3,2026-12-11T18:35:03.765431+00:00
+Cadastrar gasto (Pomodoro). passos,2,2026-12-11T18:35:04.331941+00:00
+X. passos,2,2026-12-11T18:35:04.906629+00:00
+"X - Parte 1/2 (Pomodoro). Etapa 1
+Trabalho estimado: 120 minutos.
+Parte 1/2: 30 minutos de trabalho nesta parte.",3,2026-12-11T18:35:05.413830+00:00
+Estudar. passos,2,2026-12-11T18:35:06.380581+00:00
+"Cadastro de Receitas e Visualização Inicial - Parte 1/2 (Pomodoro). Etapa 2 — Cadastro de Receitas e Visualização Inicial
+Objetivo: Permitir que o usuário cadastre uma nova receita e visualizar a lista inicial de receitas disponíveis.
+Entregáveis: Rota de cadastro de receita (POST), modelo de dados de receita no banco de dados, tela de cadastro de receita, tela inicial com listagem de receitas.
+Demonstração: logar como usuário, acessar a tela de cadastro de receita, inserir o nome e ingredientes de uma nova receita e salvar, e verificar se a receita aparece na lista inicial.
+Dependência: Etapa 1 — Cadastro e Login de Usuário
+Trabalho estimado: 260 minutos.
+Parte 1/2: 225 minutos de trabalho nesta parte.
+Restante da etapa após esta parte: 35 minutos.
+
+Técnica Pomodoro: ciclos de até 25 minutos de foco com pausas.
+Destrava - Tecnica Pomodoro
+Trabalho efetivo: 225 minutos | Pausas: 60 minutos
+Ciclos:
+17:14-17:39 | Foco
+17:39-17:44 | Pausa curta
+17:44-18:09 | Foco
+18:09-18:14 | Pausa curta
+18:14-18:39 | Foco
+18:39-18:44 | Pausa curta
+18:44-19:09 | Foco
+19:09-19:24 | Pausa longa
+19:24-19:49 | Foco
+19:49-19:54 | Pausa curta
+19:54-20:19 | Foco
+20:19-20:24 | Pausa curta
+20:24-20:49 | Foco
+20:49-20:54 | Pausa curta
+20:54-21:19 | Foco
+21:19-21:34 | Pausa longa
+21:34-21:59 | Foco",3,2026-12-11T18:40:45.266900+00:00
+"Cadastro de Receitas e Visualização Inicial - Parte 2/2 (Pomodoro). Etapa 2 — Cadastro de Receitas e Visualização Inicial
+Objetivo: Permitir que o usuário cadastre uma nova receita e visualizar a lista inicial de receitas disponíveis.
+Entregáveis: Rota de cadastro de receita (POST), modelo de dados de receita no banco de dados, tela de cadastro de receita, tela inicial com listagem de receitas.
+Demonstração: logar como usuário, acessar a tela de cadastro de receita, inserir o nome e ingredientes de uma nova receita e salvar, e verificar se a receita aparece na lista inicial.
+Dependência: Etapa 1 — Cadastro e Login de Usuário
+Trabalho estimado: 260 minutos.
+Parte 2/2: 35 minutos de trabalho nesta parte.
+Restante da etapa após esta parte: 0 minutos.
+
+Técnica Pomodoro: ciclos de até 25 minutos de foco com pausas.
+Destrava - Tecnica Pomodoro
+Trabalho efetivo: 35 minutos | Pausas: 5 minutos
+Ciclos:
+08:30-08:55 | Foco
+08:55-09:00 | Pausa curta
+09:00-09:10 | Foco",3,2026-12-11T18:41:59.227046+00:00
+"Busca de Receitas por Ingrediente (Pomodoro). Etapa 3 — Busca de Receitas por Ingrediente
+Objetivo: Permitir que o usuário encontre receitas específicas utilizando um ingrediente como critério de busca.
+Entregáveis: Rota de busca (GET /recipes/by_ingredient), lógica de busca no backend, tela de busca com campo de ingrediente e lista de resultados.
+Demonstração: usar a tela de busca, digitar um ingrediente específico e ver apenas as receitas que contêm esse ingrediente na lista de resultados.
+Dependência: Etapa 2 — Cadastro de Receitas e Visualização Inicial
+Trabalho estimado: 390 minutos.
+
+Técnica Pomodoro: ciclos de até 25 minutos de foco com pausas.
+Destrava - Tecnica Pomodoro
+Trabalho efetivo: 390 minutos | Pausas: 105 minutos
+Ciclos:
+09:10-09:35 | Foco
+09:35-09:40 | Pausa curta
+09:40-10:05 | Foco
+10:05-10:10 | Pausa curta
+10:10-10:35 | Foco
+10:35-10:40 | Pausa curta
+10:40-11:05 | Foco
+11:05-11:20 | Pausa longa
+11:20-11:45 | Foco
+11:45-11:50 | Pausa curta
+11:50-12:15 | Foco
+12:15-12:20 | Pausa curta
+12:20-12:45 | Foco
+12:45-12:50 | Pausa curta
+12:50-13:15 | Foco
+13:15-13:30 | Pausa longa
+13:30-13:55 | Foco
+13:55-14:00 | Pausa curta
+14:00-14:25 | Foco
+14:25-14:30 | Pausa curta
+14:30-14:55 | Foco
+14:55-15:00 | Pausa curta
+15:00-15:25 | Foco
+15:25-15:40 | Pausa longa
+15:40-16:05 | Foco
+16:05-16:10 | Pausa curta
+16:10-16:35 | Foco
+16:35-16:40 | Pausa curta
+16:40-17:05 | Foco
+17:05-17:10 | Pausa curta
+17:10-17:25 | Foco",3,2026-12-11T18:45:07.009104+00:00
+"Gerenciamento de Favoritos de Receitas - Parte 1/2 (Pomodoro). Etapa 4 — Gerenciamento de Favoritos de Receitas
+Objetivo: Permitir que o usuário marque receitas como favoritas e visualize suas receitas salvas.
+Entregáveis: Rota de salvar favorito (POST/PUT), modelo de dados de favoritos, tela de visualização de favoritos, botão de marcar/desmarcar receita.
+Demonstração: logar como usuário, acessar a lista de receitas, marcar uma receita como favorita e verificar se ela aparece na seção de favoritos.
+Dependência: Etapa 1 — Cadastro e Login de Usuário
+Trabalho estimado: 260 minutos.
+Parte 1/2: 215 minutos de trabalho nesta parte.
+Restante da etapa após esta parte: 45 minutos.
+
+Técnica Pomodoro: ciclos de até 25 minutos de foco com pausas.
+Destrava - Tecnica Pomodoro
+Trabalho efetivo: 215 minutos | Pausas: 60 minutos
+Ciclos:
+17:25-17:50 | Foco
+17:50-17:55 | Pausa curta
+17:55-18:20 | Foco
+18:20-18:25 | Pausa curta
+18:25-18:50 | Foco
+18:50-18:55 | Pausa curta
+18:55-19:20 | Foco
+19:20-19:35 | Pausa longa
+19:35-20:00 | Foco
+20:00-20:05 | Pausa curta
+20:05-20:30 | Foco
+20:30-20:35 | Pausa curta
+20:35-21:00 | Foco
+21:00-21:05 | Pausa curta
+21:05-21:30 | Foco
+21:30-21:45 | Pausa longa
+21:45-22:00 | Foco",3,2026-12-11T18:45:58.197659+00:00
+"Gerenciamento de Favoritos de Receitas - Parte 2/2 (Pomodoro). Etapa 4 — Gerenciamento de Favoritos de Receitas
+Objetivo: Permitir que o usuário marque receitas como favoritas e visualize suas receitas salvas.
+Entregáveis: Rota de salvar favorito (POST/PUT), modelo de dados de favoritos, tela de visualização de favoritos, botão de marcar/desmarcar receita.
+Demonstração: logar como usuário, acessar a lista de receitas, marcar uma receita como favorita e verificar se ela aparece na seção de favoritos.
+Dependência: Etapa 1 — Cadastro e Login de Usuário
+Trabalho estimado: 260 minutos.
+Parte 2/2: 45 minutos de trabalho nesta parte.
+Restante da etapa após esta parte: 0 minutos.
+
+Técnica Pomodoro: ciclos de até 25 minutos de foco com pausas.
+Destrava - Tecnica Pomodoro
+Trabalho efetivo: 45 minutos | Pausas: 5 minutos
+Ciclos:
+08:30-08:55 | Foco
+08:55-09:00 | Pausa curta
+09:00-09:20 | Foco",3,2026-12-11T18:46:18.205463+00:00
+"Criação e Gerenciamento da Lista de Compras (Pomodoro). Etapa 5 — Criação e Gerenciamento da Lista de Compras
+Objetivo: Permitir que o usuário adicione itens à lista de compras e visualize o conteúdo da lista.
+Entregáveis: Rota de adicionar item à lista (POST), rota de listar itens da lista (GET), tela de lista de compras, funcionalidade de adicionar e remover itens.
+Demonstração: logar como usuário, acessar a lista de compras, adicionar um item (ex: 'farinha') e verificar se ele aparece na lista, e depois remover o item.
+Dependência: Etapa 1 — Cadastro e Login de Usuário
+Trabalho estimado: 390 minutos.
+
+Técnica Pomodoro: ciclos de até 25 minutos de foco com pausas.
+Destrava - Tecnica Pomodoro
+Trabalho efetivo: 390 minutos | Pausas: 105 minutos
+Ciclos:
+09:20-09:45 | Foco
+09:45-09:50 | Pausa curta
+09:50-10:15 | Foco
+10:15-10:20 | Pausa curta
+10:20-10:45 | Foco
+10:45-10:50 | Pausa curta
+10:50-11:15 | Foco
+11:15-11:30 | Pausa longa
+11:30-11:55 | Foco
+11:55-12:00 | Pausa curta
+12:00-12:25 | Foco
+12:25-12:30 | Pausa curta
+12:30-12:55 | Foco
+12:55-13:00 | Pausa curta
+13:00-13:25 | Foco
+13:25-13:40 | Pausa longa
+13:40-14:05 | Foco
+14:05-14:10 | Pausa curta
+14:10-14:35 | Foco
+14:35-14:40 | Pausa curta
+14:40-15:05 | Foco
+15:05-15:10 | Pausa curta
+15:10-15:35 | Foco
+15:35-15:50 | Pausa longa
+15:50-16:15 | Foco
+16:15-16:20 | Pausa curta
+16:20-16:45 | Foco
+16:45-16:50 | Pausa curta
+16:50-17:15 | Foco
+17:15-17:20 | Pausa curta
+17:20-17:35 | Foco",4,2026-12-11T18:51:54.174001+00:00

@@ -185,6 +185,18 @@ def test_gatilho_automatico_por_projetos_e_fine_tuning(tmp_path, monkeypatch):
     runs = tracker.search_runs([experimento.experiment_id])
     assert len(runs) == 2
     assert len(tracker.get_metric_history(runs[0].info.run_id, "erro_treino")) == 12
+    assert {
+        "rede_global_mae_sp",
+        "rede_global_rmse_sp",
+        "rede_global_mdae_sp",
+        "rede_global_msle",
+        "rede_global_r2",
+        "rede_especializada_mae_sp",
+        "rede_especializada_rmse_sp",
+        "rede_especializada_mdae_sp",
+        "rede_especializada_msle",
+        "rede_especializada_r2",
+    } <= runs[0].data.metrics.keys()
     arquivos = tracker.list_artifacts(runs[0].info.run_id, "modelo")
     assert any(arquivo.path.endswith("rede_neural.pt") for arquivo in arquivos)
 

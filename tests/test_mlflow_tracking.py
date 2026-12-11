@@ -4,7 +4,11 @@ import mlflow
 import numpy as np
 import pytest
 
-from mlops.tracking import registrar_metricas_etapa
+from mlops.tracking import (
+    calcular_metricas_story_points,
+    configurar_mlflow,
+    registrar_metricas_etapa,
+)
 
 
 def _runs_mlflow(tmp_path, monkeypatch):
@@ -27,12 +31,16 @@ def test_conclusao_registra_previsto_real_e_erros(tmp_path, monkeypatch):
     experimento = tracker.get_experiment_by_name("monitoramento")
     runs = tracker.tracking.MlflowClient().search_runs([experimento.experiment_id])
     assert len(runs) == 1
-    assert runs[0].data.metrics == {
+    assert runs[0].data.metrics == pytest.approx({
         "previsto": 4.0,
         "real": 6.0,
         "erro": 2.0,
         "erro_assinado": 2.0,
-    }
+        "dentro_1_sp": 0.0,
+        "mdae_sp": 2.0,
+        "msle": np.square(np.log1p(6) - np.log1p(4)),
+        "erro_percentual": 200 / 6,
+    })
 
 
 def test_conclusao_sem_previsao_ainda_registra_valor_real(tmp_path, monkeypatch):
@@ -44,6 +52,18 @@ def test_conclusao_sem_previsao_ainda_registra_valor_real(tmp_path, monkeypatch)
     runs = tracker.tracking.MlflowClient().search_runs([experimento.experiment_id])
     assert len(runs) == 1
     assert runs[0].data.metrics == {"real": 3.0}
+
+
+def test_configurar_mlflow_restaura_experimento_excluido(tmp_path, monkeypatch):
+    tracker = _runs_mlflow(tmp_path, monkeypatch)
+    experimento = tracker.set_experiment("treino-especializado")
+    client = tracker.tracking.MlflowClient()
+    client.delete_experiment(experimento.experiment_id)
+
+    configurar_mlflow("treino-especializado")
+
+    restaurado = client.get_experiment(experimento.experiment_id)
+    assert restaurado.lifecycle_stage == "active"
 
 
 def test_treino_global_registra_parametros_epocas_e_checkpoint(tmp_path, monkeypatch):
@@ -87,7 +107,45 @@ def test_treino_global_registra_parametros_epocas_e_checkpoint(tmp_path, monkeyp
         run.info.run_id, "erro_treino"
     )
     assert len(metricas) == 2
+    assert {
+        "treino_mae_sp",
+        "treino_rmse_sp",
+        "treino_mdae_sp",
+        "treino_msle",
+        "treino_r2",
+        "treino_erro_medio_assinado_sp",
+        "treino_dentro_1_sp_pct",
+    } <= run.data.metrics.keys()
     arquivos = tracker.tracking.MlflowClient().list_artifacts(
         run.info.run_id, "modelo"
     )
     assert any(arquivo.path.endswith("rede_neural.pt") for arquivo in arquivos)
+
+
+def test_metricas_de_treino_usam_pontos_arredondados():
+    metricas = calcular_metricas_story_points([4, 5], [3.4, 7.2])
+
+    assert metricas == {
+        "mae_sp": 1.5,
+        "rmse_sp": pytest.approx((2.5) ** 0.5),
+        "mdae_sp": 1.5,
+        "msle": pytest.approx(
+            (np.square(np.log1p(4) - np.log1p(3))
+             + np.square(np.log1p(5) - np.log1p(7))) / 2
+        ),
+        "r2": -9.0,
+        "erro_medio_assinado_sp": -0.5,
+        "dentro_1_sp_pct": 50.0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("reais", "previsoes"),
+    [([4], [3]), ([4, 4], [3, 5])],
+)
+def test_r2_omitido_quando_nao_e_definido(reais, previsoes):
+    metricas = calcular_metricas_story_points(reais, previsoes)
+
+    assert "r2" not in metricas
+    assert "mdae_sp" in metricas
+    assert "msle" in metricas

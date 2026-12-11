@@ -387,10 +387,11 @@ def treinar_modelo_global(
         if len(textos) < MIN_AMOSTRAS_GLOBAL:
             raise ValueError(f"Mínimo de {MIN_AMOSTRAS_GLOBAL} amostras necessário para treino global.")
 
-        from mlops.tracking import configurar_mlflow
+        from mlops.tracking import calcular_metricas_story_points, configurar_mlflow
 
         mlflow = configurar_mlflow("treino-global")
         with mlflow.start_run(run_name="rede-global"):
+            mlflow.set_tag("avaliacao", "in-sample")
             mlflow.log_params({
                 "epochs": max(1, epochs),
                 "lr": lr,
@@ -420,6 +421,13 @@ def treinar_modelo_global(
                 on_epoch=lambda epoca, erro: mlflow.log_metric(
                     "erro_treino", erro, step=epoca
                 ),
+            )
+            with torch.inference_mode():
+                previsoes = torch.expm1(
+                    model(torch.tensor(features, dtype=torch.float32))
+                ).numpy().reshape(-1)
+            mlflow.log_metrics(
+                calcular_metricas_story_points(targets, previsoes, prefixo="treino_")
             )
 
             checkpoint = {
