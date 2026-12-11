@@ -16,3 +16,25 @@ def perfil_isolado(tmp_path, monkeypatch):
     monkeypatch.setattr(pomodoro, "MINUTOS_POR_STORY_POINT", perfil._PADRAO_MINUTOS_SP)
     monkeypatch.setattr(config, "DURACAO_MINIMA_LIVRE", config.DURACAO_MINIMA_LIVRE)
     monkeypatch.setattr(config, "HORARIOS_FIXOS", [])
+
+
+@pytest.fixture(autouse=True)
+def mlflow_isolado(tmp_path, monkeypatch):
+    """Nenhum teste grava no mlops/mlflow.db nem na pasta mlruns/ de verdade."""
+    uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    try:
+        import mlflow
+        from mlops import tracking
+    except ImportError:
+        return
+
+    def configurar_mlflow(experimento):
+        mlflow.set_tracking_uri(uri)
+        if mlflow.get_experiment_by_name(experimento) is None:
+            # Os artefatos (arquivos dos modelos) também ficam na pasta temporária.
+            mlflow.create_experiment(experimento, artifact_location=(tmp_path / "mlruns").as_uri())
+        mlflow.set_experiment(experimento)
+        return mlflow
+
+    monkeypatch.setattr(tracking, "configurar_mlflow", configurar_mlflow)
