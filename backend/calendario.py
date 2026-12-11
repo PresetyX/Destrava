@@ -390,6 +390,7 @@ def _registrar_tempo_real(request: Request, id_evento: str, evento: dict, minuto
     fracao = fracao_do_trabalho(evento)
     _registrar_amostra_especializada(id_evento, evento, minutos, fracao)
     _registrar_amostra_global(id_evento, evento, minutos, fracao)
+    _registrar_monitoramento_etapa(id_evento, minutos, fracao)
     registrar = getattr(request.app.state, "registrar_observacao", None)
     if registrar is None:
         return
@@ -399,6 +400,32 @@ def _registrar_tempo_real(request: Request, id_evento: str, evento: dict, minuto
             registrar(minutos / (story_points * fracao))
     except Exception as erro:
         print(f"Não consegui registrar o tempo gasto no histórico: {erro}")
+
+
+def _registrar_monitoramento_etapa(
+    id_evento: str, minutos: int, fracao: float | None
+) -> None:
+    """Registra a previsão e o resultado real sem afetar a conclusão da etapa."""
+    story_points_previstos = None
+    story_points_reais = None
+    try:
+        story_points_previstos = buscar_storypoints_evento(id_evento)
+    except Exception as erro:
+        print(f"Não consegui consultar os story points previstos da etapa: {erro}")
+
+    if fracao and fracao > 0:
+        try:
+            minutos_por_sp = max(1, int(pomodoro.MINUTOS_POR_STORY_POINT))
+            story_points_reais = max(1, min(30, round((minutos / fracao) / minutos_por_sp)))
+        except Exception as erro:
+            print(f"Não consegui calcular os story points reais da etapa: {erro}")
+
+    try:
+        from mlops.tracking import registrar_metricas_etapa
+
+        registrar_metricas_etapa(story_points_previstos, story_points_reais)
+    except Exception as erro:
+        print(f"Não consegui registrar as métricas da etapa no MLflow: {erro}")
 
 
 def _mensagem_amigavel(mensagem: str) -> str:

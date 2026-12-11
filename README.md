@@ -377,6 +377,18 @@ Escreva o projeto e, se quiser, o prazo na mesma mensagem: *"Quero criar um app 
 
 Ao concluir uma etapa pelo painel Agenda, o frontend chama `POST /calendar/events/{id}/concluir` com `{"tempo_gasto_minutos": 90}`. O evento é marcado como concluído no Google Agenda (sem ser excluído) e o tempo real atualiza a média de minutos por story point em `data/historico.json`, usando os story points associados ao evento em `data/eventos.db`.
 
+### Métricas e histórico no MLflow
+
+O backend e os treinos registram runs no MLflow. Por padrão, os metadados ficam em `mlops/mlflow.db` (SQLite) e os arquivos dos modelos nos artefatos locais do MLflow (`mlruns/`); cada treino global/especializado registra parâmetros, erro de treino por época e o checkpoint. Cada etapa concluída gera um run no experimento `monitoramento`, com story points previstos/reais e o erro absoluto e assinado quando os dois valores estão disponíveis. O identificador especializado é pseudonimizado; descrições de tarefas e e-mails não são enviados.
+
+Com as dependências de `requirements.txt` instaladas, inicie a interface na raiz do projeto:
+
+```bash
+mlflow ui --backend-store-uri sqlite:///mlops/mlflow.db --host 127.0.0.1 --port 5000
+```
+
+Abra `http://127.0.0.1:5000` para comparar runs e visualizar as métricas. Para usar outro armazenamento, configure `MLFLOW_TRACKING_URI` tanto no processo do backend/treino quanto no processo de `mlflow ui`.
+
 ## Variáveis de ambiente
 
 Todas são opcionais. Sem elas, vale o padrão de `destrava/core/config.py` (tudo local).
@@ -391,6 +403,7 @@ Todas são opcionais. Sem elas, vale o padrão de `destrava/core/config.py` (tud
 | `CHAVE_API_IA` | vazio (desligada) | Chave compartilhada: no servidor, exige `X-API-Key`; no backend, envia o cabeçalho |
 | `TIMEOUT_LLM` | `300` | Segundos de espera pelo modelo. Com fila na GPU, aumente (ex.: `600`) |
 | `TIMEOUT_STORY_POINTS` | `120` | Segundos de espera pelo serviço de story points |
+| `MLFLOW_TRACKING_URI` | `sqlite:///mlops/mlflow.db` | URI do backend de tracking do MLflow |
 | `NUM_CTX` | `8192` | Janela de contexto pedida ao Ollama. Use o mesmo valor em todo o time (um valor diferente faz o Ollama recarregar o modelo) |
 | `TEMPERATURA_LLM` | `0` | Temperatura das respostas (0 deixa o JSON dos agentes mais estável) |
 | `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000,http://localhost:3210` | Origens extras liberadas no backend, separadas por vírgula |

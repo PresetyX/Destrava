@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
+import mlflow
 import pytest
 import torch
 from fastapi import FastAPI
@@ -93,7 +94,10 @@ def test_registrar_amostra_isola_por_usuario_e_evita_duplicata(tmp_path):
     assert linhas[0]["storypoints"] == "5"
 
 
-def test_gatilho_automatico_por_projetos_e_fine_tuning(tmp_path):
+def test_gatilho_automatico_por_projetos_e_fine_tuning(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    uri_mlflow = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri_mlflow)
     dir_datasets = tmp_path / "datasets"
     dir_modelos = tmp_path / "modelos"
     modelo_global = tmp_path / "global" / "rede_neural.pt"
@@ -176,6 +180,13 @@ def test_gatilho_automatico_por_projetos_e_fine_tuning(tmp_path):
     assert status["modelo_disponivel"] is True
     assert status["total_projetos"] == 3
     assert status["amostras_ultimo_treino"] == 4
+    tracker = mlflow.tracking.MlflowClient(tracking_uri=uri_mlflow)
+    experimento = tracker.get_experiment_by_name("treino-especializado")
+    runs = tracker.search_runs([experimento.experiment_id])
+    assert len(runs) == 2
+    assert len(tracker.get_metric_history(runs[0].info.run_id, "erro_treino")) == 12
+    arquivos = tracker.list_artifacts(runs[0].info.run_id, "modelo")
+    assert any(arquivo.path.endswith("rede_neural.pt") for arquivo in arquivos)
 
 
 def test_predictor_local_usa_modelo_especializado_com_fallback_global(tmp_path, monkeypatch):

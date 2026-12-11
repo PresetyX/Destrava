@@ -234,6 +234,7 @@ def _treinar_mlp(
     weight_decay: float = WEIGHT_DECAY_GLOBAL,
     dropout: float = DROPOUT_GLOBAL,
     batch_size: int = BATCH_SIZE_GLOBAL,
+    on_epoch: Callable[[int, float], None] | None = None,
 ) -> torch.nn.Module:
     """Treina a MLP global por número fixo de épocas."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -251,7 +252,8 @@ def _treinar_mlp(
     np.random.seed(SEED)
 
     model.train()
-    for _ in range(max(1, epochs)):
+    for epoca in range(max(1, epochs)):
+        erro_total = 0.0
         for batch_x, batch_y in loader:
             batch_x = batch_x.to(device)
             batch_y = batch_y.to(device)
@@ -259,6 +261,9 @@ def _treinar_mlp(
             loss = loss_fn(model(batch_x), batch_y)
             loss.backward()
             optimizer.step()
+            erro_total += loss.item() * len(batch_x)
+        if on_epoch is not None:
+            on_epoch(epoca + 1, erro_total / len(dataset))
 
     model.eval()
     return model.to("cpu")
@@ -382,83 +387,95 @@ def treinar_modelo_global(
         if len(textos) < MIN_AMOSTRAS_GLOBAL:
             raise ValueError(f"Mínimo de {MIN_AMOSTRAS_GLOBAL} amostras necessário para treino global.")
 
-        print(f"Treinando modelo global com {len(textos)} amostras...")
+        from mlops.tracking import configurar_mlflow
 
-        # 1. Embeddings (BGE-M3)
-        embeddings = _ajustar_embeddings(textos, usar_cache=usar_cache_embeddings)
-
-        # 2. PCA + StandardScaler
-        features, pca, scaler = _fit_preprocessamento(embeddings, n_components=pca_dims)
-
-        # 3. Treino MLP
-        input_size = features.shape[1]
-        model = _treinar_mlp(
-            features=features,
-            targets=np.array(targets, dtype=np.float32),
-            input_size=input_size,
-            epochs=epochs,
-            lr=lr,
-            weight_decay=weight_decay,
-            dropout=dropout,
-            batch_size=batch_size,
-        )
-
-        # 4. Salva checkpoint com todos os parâmetros de pré-processamento
-        checkpoint = {
-            "model_state_dict": {
-                nome: tensor.detach().cpu() for nome, tensor in model.state_dict().items()
-            },
-            "model_class": "MLP",
-            "input_size": input_size,
-            "embedding_model": EMBEDDING_MODEL,
-            "max_seq_len": MAX_SEQ_LEN,
-            "max_chars": MAX_CHARS,
-            "pca_components": torch.tensor(pca.components_, dtype=torch.float32),
-            "pca_mean": torch.tensor(pca.mean_, dtype=torch.float32),
-            "scaler_mean": torch.tensor(scaler.mean_, dtype=torch.float32),
-            "scaler_scale": torch.tensor(scaler.scale_, dtype=torch.float32),
-            "target_transform": "log1p",
-            "prediction_transform": "expm1",
-            "num_samples": len(textos),
-            "trained_at": datetime.now(timezone.utc).isoformat(),
-            "config": {
-                "pca_dims": pca_dims,
-                "epochs": epochs,
+        mlflow = configurar_mlflow("treino-global")
+        with mlflow.start_run(run_name="rede-global"):
+            mlflow.log_params({
+                "epochs": max(1, epochs),
                 "lr": lr,
                 "weight_decay": weight_decay,
                 "dropout": dropout,
                 "batch_size": batch_size,
-            },
-        }
+                "pca_dims_configurada": pca_dims,
+                "amostras": len(textos),
+                "embedding_model": EMBEDDING_MODEL,
+            })
+            print(f"Treinando modelo global com {len(textos)} amostras...")
 
-        modelo_path.parent.mkdir(parents=True, exist_ok=True)
-        temporario = modelo_path.with_suffix(".pt.tmp")
-        torch.save(checkpoint, temporario)
-        os.replace(temporario, modelo_path)
+            embeddings = _ajustar_embeddings(textos, usar_cache=usar_cache_embeddings)
+            features, pca, scaler = _fit_preprocessamento(embeddings, n_components=pca_dims)
 
-        # 5. Atualiza metadata
-        with _LOCK_GLOBAL:
-            metadata_atual = _ler_metadata(metadata_path)
-            metadata_atual["amostras_ultimo_treino"] = len(textos)
-            metadata_atual["modelo_ativo"] = True
-            metadata_atual["ultimo_treino_em"] = datetime.now(timezone.utc).isoformat()
-            metadata_atual.update({
+            input_size = features.shape[1]
+            mlflow.log_param("pca_dims", input_size)
+            model = _treinar_mlp(
+                features=features,
+                targets=np.array(targets, dtype=np.float32),
+                input_size=input_size,
+                epochs=epochs,
+                lr=lr,
+                weight_decay=weight_decay,
+                dropout=dropout,
+                batch_size=batch_size,
+                on_epoch=lambda epoca, erro: mlflow.log_metric(
+                    "erro_treino", erro, step=epoca
+                ),
+            )
+
+            checkpoint = {
+                "model_state_dict": {
+                    nome: tensor.detach().cpu() for nome, tensor in model.state_dict().items()
+                },
+                "model_class": "MLP",
+                "input_size": input_size,
                 "embedding_model": EMBEDDING_MODEL,
                 "max_seq_len": MAX_SEQ_LEN,
                 "max_chars": MAX_CHARS,
-                "pca_dims": pca_dims,
-                "epochs": epochs,
-                "batch_size": batch_size,
-                "lr": lr,
-                "weight_decay": weight_decay,
-                "dropout": dropout,
-            })
-            _salvar_json_atomico(metadata_path, metadata_atual)
+                "pca_components": torch.tensor(pca.components_, dtype=torch.float32),
+                "pca_mean": torch.tensor(pca.mean_, dtype=torch.float32),
+                "scaler_mean": torch.tensor(scaler.mean_, dtype=torch.float32),
+                "scaler_scale": torch.tensor(scaler.scale_, dtype=torch.float32),
+                "target_transform": "log1p",
+                "prediction_transform": "expm1",
+                "num_samples": len(textos),
+                "trained_at": datetime.now(timezone.utc).isoformat(),
+                "config": {
+                    "pca_dims": pca_dims,
+                    "epochs": epochs,
+                    "lr": lr,
+                    "weight_decay": weight_decay,
+                    "dropout": dropout,
+                    "batch_size": batch_size,
+                },
+            }
 
-        print(f"Modelo global salvo em: {modelo_path}")
-        print(f"Amostras: {len(textos)} | PCA: {input_size} componentes")
+            modelo_path.parent.mkdir(parents=True, exist_ok=True)
+            temporario = modelo_path.with_suffix(".pt.tmp")
+            torch.save(checkpoint, temporario)
+            os.replace(temporario, modelo_path)
+            mlflow.log_artifact(str(modelo_path), artifact_path="modelo")
 
-        return modelo_path
+            with _LOCK_GLOBAL:
+                metadata_atual = _ler_metadata(metadata_path)
+                metadata_atual["amostras_ultimo_treino"] = len(textos)
+                metadata_atual["modelo_ativo"] = True
+                metadata_atual["ultimo_treino_em"] = datetime.now(timezone.utc).isoformat()
+                metadata_atual.update({
+                    "embedding_model": EMBEDDING_MODEL,
+                    "max_seq_len": MAX_SEQ_LEN,
+                    "max_chars": MAX_CHARS,
+                    "pca_dims": pca_dims,
+                    "epochs": epochs,
+                    "batch_size": batch_size,
+                    "lr": lr,
+                    "weight_decay": weight_decay,
+                    "dropout": dropout,
+                })
+                _salvar_json_atomico(metadata_path, metadata_atual)
+
+            print(f"Modelo global salvo em: {modelo_path}")
+            print(f"Amostras: {len(textos)} | PCA: {input_size} componentes")
+            return modelo_path
 
 
 def registrar_e_atualizar_global(

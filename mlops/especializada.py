@@ -337,39 +337,60 @@ def treinar_modelo_usuario(
         dataset = TensorDataset(features.float(), y_log)
         loader = DataLoader(dataset, batch_size=min(BATCH_SIZE_FINETUNING, len(dataset)), shuffle=True)
 
-        model.train()
-        for _ in range(max(1, epochs)):
-            for batch_x, batch_y in loader:
-                optimizer.zero_grad()
-                loss = loss_fn(model(batch_x), batch_y)
-                loss.backward()
-                optimizer.step()
+        from mlops.tracking import configurar_mlflow
 
-        model.eval()
-        checkpoint = {
-            **global_artifact,
-            "model_state_dict": {
-                nome: tensor.detach().cpu() for nome, tensor in model.state_dict().items()
-            },
-            "user_id": uid,
-            "num_samples": len(textos),
-            "num_projects": int(metadata.get("total_projetos") or 0),
-        }
+        mlflow = configurar_mlflow("treino-especializado")
+        with mlflow.start_run(run_name="rede-especializada"):
+            id_rastreio = hashlib.sha256(uid.encode("utf-8")).hexdigest()[:16]
+            mlflow.set_tag("user_id", id_rastreio)
+            mlflow.log_params({
+                "epochs": max(1, epochs),
+                "lr": lr,
+                "weight_decay": weight_decay,
+                "batch_size": min(BATCH_SIZE_FINETUNING, len(dataset)),
+                "pca_dims": int(pca_components.shape[0]),
+                "amostras": len(textos),
+                "projetos": int(metadata.get("total_projetos") or 0),
+            })
+            model.train()
+            for epoca in range(max(1, epochs)):
+                erro_total = 0.0
+                for batch_x, batch_y in loader:
+                    optimizer.zero_grad()
+                    loss = loss_fn(model(batch_x), batch_y)
+                    loss.backward()
+                    optimizer.step()
+                    erro_total += loss.item() * len(batch_x)
+                mlflow.log_metric(
+                    "erro_treino", erro_total / len(dataset), step=epoca + 1
+                )
 
-        modelo_path.parent.mkdir(parents=True, exist_ok=True)
-        temporario = modelo_path.with_suffix(".pt.tmp")
-        torch.save(checkpoint, temporario)
-        os.replace(temporario, modelo_path)
+            model.eval()
+            checkpoint = {
+                **global_artifact,
+                "model_state_dict": {
+                    nome: tensor.detach().cpu() for nome, tensor in model.state_dict().items()
+                },
+                "user_id": uid,
+                "num_samples": len(textos),
+                "num_projects": int(metadata.get("total_projetos") or 0),
+            }
 
-        with _lock_usuario(uid):
-            metadata_atual = _ler_metadata(metadata_path, email)
-            metadata_atual["amostras_ultimo_treino"] = len(textos)
-            metadata_atual["projetos_ultimo_treino"] = int(metadata_atual.get("total_projetos") or 0)
-            metadata_atual["modelo_ativo"] = True
-            metadata_atual["ultimo_treino_em"] = datetime.now(timezone.utc).isoformat()
-            _salvar_json_atomico(metadata_path, metadata_atual)
+            modelo_path.parent.mkdir(parents=True, exist_ok=True)
+            temporario = modelo_path.with_suffix(".pt.tmp")
+            torch.save(checkpoint, temporario)
+            os.replace(temporario, modelo_path)
+            mlflow.log_artifact(str(modelo_path), artifact_path="modelo")
 
-        return modelo_path
+            with _lock_usuario(uid):
+                metadata_atual = _ler_metadata(metadata_path, email)
+                metadata_atual["amostras_ultimo_treino"] = len(textos)
+                metadata_atual["projetos_ultimo_treino"] = int(metadata_atual.get("total_projetos") or 0)
+                metadata_atual["modelo_ativo"] = True
+                metadata_atual["ultimo_treino_em"] = datetime.now(timezone.utc).isoformat()
+                _salvar_json_atomico(metadata_path, metadata_atual)
+
+            return modelo_path
 
 
 def registrar_e_atualizar_modelo_usuario(
